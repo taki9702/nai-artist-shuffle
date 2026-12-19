@@ -88,8 +88,8 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 .at-name { flex: 1; min-width: 0; border: 0; background: none; color: var(--tx); padding: 0 4px 0 8px; text-align: left; }
 .at-name b { display: block; font: 700 19px/24px var(--lat); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-name b.k { font-family: var(--at); font-size: 17px; } .at-name .at-s { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.at-undo { width: 108px; height: 44px; flex: none; border: 0; background: none; color: var(--tx); padding: 0; display: flex; align-items: center; gap: 8px; text-align: left; }
-.at-undo .at-th { width: 30px; height: 44px; border-radius: 4px; flex: none; } .at-undo > span:last-child { min-width: 0; } .at-undo b { display: block; font-size: 15px; line-height: 20px; font-weight: 700; }
+.at-undo { width: 108px; height: 44px; flex: none; border: 0; border-radius: 6px; background: var(--key); color: var(--tx); padding: 0 8px; display: flex; align-items: center; gap: 8px; text-align: left; }
+.at-undo > span:last-child { min-width: 0; } .at-undo b { display: block; font-size: 15px; line-height: 20px; font-weight: 700; }
 .at-mk { display: flex; gap: 4px; } .at-mk .at-in { flex: 1; width: auto; } .at-mk .at-k { flex: none; width: 116px; }
 .at-mk-list:empty { display: none; }
 .at-mk-list { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; min-height: 44px; }
@@ -145,7 +145,7 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 .at-f { display: flex; flex-direction: column; gap: 4px; min-width: 0; } .at-sheet textarea { padding: 12px; font-size: 16px; line-height: 24px; } .at-sheet textarea.lat { font-family: var(--lat); } .at-sheet select, .at-sheet input[type=number] { min-height: 48px; font-size: 16px; }
 .at-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .at-dl { display: grid; grid-template-columns: 56px 1fr; gap: 8px 12px; margin: 8px 0; } .at-dl dt { color: var(--sub); } .at-dl dd { margin: 0; overflow-wrap: anywhere; }
-@media (max-width: 374px) { .at-nav button { width: 46px; } .at-undo { width: 44px; } .at-undo > span:last-child { display: none; } .at-k { padding: 4px 8px; } }
+@media (max-width: 374px) { .at-nav button { width: 46px; } .at-undo { width: 60px; padding: 0; flex-direction: column; justify-content: center; gap: 0; } .at-undo b { font-size: 13px; line-height: 16px; } .at-undo .at-s { display: none; } .at-k { padding: 4px 8px; } }
 @media (max-height: 700px) { .at-strip { height: 80px; } .at-shot { height: 76px; } .at-side { grid-template-columns: 1fr; } .at-side .at-k { min-height: 36px; font-size: 14px; } .at-slot { height: 48px; padding: 4px 12px; } .at-cats { max-height: 104px; } }
 html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); bottom: auto; pointer-events: none; border-radius: 6px; box-shadow: none; background: var(--tx); color: var(--bg); font: 600 15px/20px var(--at); white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; }
 .at-cats .at-k:has(small) .cl2 { -webkit-line-clamp: 1; overflow-wrap: anywhere; word-break: break-all; }

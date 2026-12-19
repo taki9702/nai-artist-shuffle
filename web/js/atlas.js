@@ -109,7 +109,7 @@ const info = (tag) => ART[IDX.get(tag)] || [tag, 0, 0];
 // ---------------------------------------------------------------- 아이콘 · 작은 도구
 const PATHS = {
   plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', x: 'M6 6l12 12M18 6L6 18', ok: 'M5 12.5l5 5L19 7', down: 'M5 9l7 7 7-7',
-  find: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l4 4', shuf: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3', sliders: 'M4 8h10M18 8h2M4 16h2M10 16h10M14 6v4M6 14v4', back: 'M15 5l-7 7 7 7',
+  find: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l4 4', shuf: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3', sliders: 'M4 8h10M18 8h2M4 16h2M10 16h10M14 6v4M6 14v4', back: 'M15 5l-7 7 7 7', undo: 'M9 5L4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3',
 };
 function icon(name, size = 22) {
   const t = document.createElement('template');
@@ -390,7 +390,7 @@ function board(tag) {
       btn('at-jump', [h('span', {}, A.letter, icon('down', 14)), h('small', {}, num(left))], () => openOver('jump'), { 'aria-label': '알파벳·검색' }),
       tag ? btn('at-name', [h('b', {}, tag), h('span', { class: 'at-s' }, `${m?.c ? `${catName(m.c)} · ` : ''}단부루 ${n ? `${num(n)}장` : '200장 미만'}`)], () => openOver('artist', { tag })) : h('span', { class: 'at-name' }),
       tag ? btn('at-sq', icon(m?.f ? 'star-on' : 'star', 28), (e) => { const on = toggleStar(tag); e.currentTarget.replaceChildren(icon(on ? 'star-on' : 'star', 28)); e.currentTarget.setAttribute('aria-pressed', on); }, { 'aria-label': '즐겨찾기', 'aria-pressed': Boolean(m?.f) }) : null,
-      u ? btn('at-undo', [artImg(u.tag), h('span', {}, h('b', {}, '되돌리기'), h('span', { class: 'at-s el' }, u.label))], undo) : null),
+      u ? btn('at-undo', [icon('undo', 20), h('span', {}, h('b', {}, '되돌리기'), h('span', { class: 'at-s el' }, u.label))], undo, { 'aria-label': `되돌리기: ${u.tag}, ${u.label}` }) : null),
     catPad(classify, { cur: m?.c }),
     h('div', { class: 'at-row' },
       btn('at-k', '새 탭', () => { if (tag) { UI.make = true; UI.makeText = ''; drawSort(); } }),
