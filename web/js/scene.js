@@ -3,8 +3,11 @@
 // 생성 중에도 버튼을 누르면 그 순간의 설정이 그대로 예약된다(×N으로 여러 장). 폰에서는 생성 서비스가 백그라운드에서 받는다.
 import {
   SCENE_MODELS, SCENE_SIZES, SCENE_SAMPLERS, NOISE_SCHEDULES, QUALITY_PRESETS, UC_PRESETS, MAX_SEED, RETRY_DELAYS, AUTH_STATUSES,
-  isV5Full, sceneEffective, sceneSize, buildScenePayload, generatePayload, randomSeed, isFreeForOpus, IMAGES_PER_PERCENT,
+  isV5Full, sceneEffective, sceneSize, buildScenePayload, generatePayload, randomSeed, isFreeForOpus, IMAGES_PER_PERCENT, TRANSPARENT,
 } from './nai.js';
+import { REF_KINDS, REF_MAX, REF_ANLAS, refMode, activeRefs, defaultSame, strengthOf, barToStrength, strengthToBar, prepareRef, partName } from './refs.js';
+import { applyAutoText, stripAutoText, addBeforeText } from './autotext.js';
+import { detectCell, pixelSnap } from './pixelsnap.js';
 import * as store from './store.js';
 
 let C = null;  // app.js가 넘겨주는 공용 도구 (h, toast, native, Gen, Filesystem, …)
@@ -15,7 +18,7 @@ const DEF = {
   prompt: '', negative: '', chars: [], posMode: 'ai',
   model: 'nai-diffusion-5-full', effort: 'high', size: 'normal-portrait', width: 832, height: 1216,
   steps: 28, scale: 5, rescale: 0, sampler: 'k_euler_ancestral', noise: 'karras', seed: '',
-  quality: 'none', ucPreset: 'none', count: 1, tab: 'prompt', grid: 1, hgrid: 3, stab: 'gen', open: true, autocomplete: false, fontSize: 17,
+  quality: 'none', ucPreset: 'none', transparent: false, autoText: true, refs: [], refKind: 'char', count: 1, tab: 'prompt', grid: 1, hgrid: 3, stab: 'gen', open: true, autocomplete: false, fontSize: 17,
 };
 const SC = { ...DEF };
 let G = [];  // 생성 기록 (최신이 앞)
@@ -25,7 +28,7 @@ const urls = new Map();
 const LQ = { items: [], busy: false };  // 브라우저 미리보기용 대기열 (폰에서는 생성 서비스가 맡는다)
 
 export const isSceneKey = (k) => /^s\d+_\d+$/.test(String(k));
-const UI_KEYS = ['tab', 'grid', 'hgrid', 'stab', 'open', 'count', 'autocomplete', 'fontSize'];
+const UI_KEYS = ['tab', 'grid', 'hgrid', 'stab', 'open', 'count', 'autocomplete', 'fontSize', 'refKind'];
 const snapshot = () => { const o = JSON.parse(JSON.stringify(SC)); for (const k of UI_KEYS) delete o[k]; return o; };
 
 let saveTimer;
@@ -42,10 +45,14 @@ export async function loadScene() {
   if (saved && typeof saved === 'object') Object.assign(SC, DEF, saved);
   else Object.assign(SC, DEF, C.defaults());
   if (!Array.isArray(SC.chars)) SC.chars = [];
+  if (!Array.isArray(SC.refs)) SC.refs = [];
+  const pool = await store.kvGet('refs');
+  REFS = Array.isArray(pool) ? pool : [];
   G = await store.genList();
   const notes = await store.kvGet('notes');
   NOTES = Array.isArray(notes) ? notes.filter((x) => x && (x.kind === 'scene' || x.kind === 'char')) : [];
   if (!C.native) for (const g of G) if (g.status === 'wait' || g.status === 'run') { g.status = 'stop'; putGen(g); }
+  cleanRefFiles();
 }
 
 // ---------------------------------------------------------------- prompt editor: 가중치 색 표시 + 태그 자동완성
@@ -343,6 +350,7 @@ function lpMenu(g) {
     h('button', { type: 'button', class: 'btn primary', onclick: go((n, b) => C.saveBlob(n, b)) }, '⬇ 저장'),
     h('button', { type: 'button', class: 'btn', onclick: go((n, b) => C.shareBlob(n, b)) }, '공유'),
     h('button', { type: 'button', class: 'btn', onclick: (e) => { e.stopPropagation(); openTools(g); } }, '🛠 도구'),
+    h('button', { type: 'button', class: 'btn', onclick: go((n, b) => addRef(b, g.imgId)) }, '레퍼런스로'),
     h('button', { type: 'button', class: 'btn ghost', onclick: (e) => { e.stopPropagation(); hideLp(); } }, '닫기'));
 }
 
@@ -360,6 +368,11 @@ async function reserve() {
   if (bad) { C.toast(bad, 'bad'); return; }
   const n = Math.max(1, Math.round(SC.count) || 1);
   const params = snapshot();
+  const cost = refCost(params, n);
+  if (cost >= 50 && UI.refOk !== cost) { UI.refOk = cost; clearTimeout(UI.refOkT); UI.refOkT = setTimeout(() => { UI.refOk = 0; renderGoBar(); }, 4000); renderGoBar(); return; }
+  UI.refOk = 0;
+  let parts;
+  try { parts = await refParts(params); } catch (err) { C.toast(err?.message || String(err), 'bad'); renderGoBar(); return; }
   const ts = Date.now();
   const fixed = String(SC.seed).trim() === '' ? null : Number(SC.seed);
   const e = sceneEffective(params);
@@ -369,7 +382,7 @@ async function reserve() {
     recs.push({ id: `s${ts}_${i}`, no: i, created: ts, status: 'wait', seed, params, width: e.width, height: e.height, error: '', imgId: null });
   }
   let jobs;
-  try { jobs = recs.map((g) => ({ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) })); } catch (err) { C.toast(err.message, 'bad'); return; }
+  try { jobs = recs.map((g) => ({ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)), ...(parts.length ? { parts } : {}) })); } catch (err) { C.toast(err.message, 'bad'); return; }
   G.unshift(...recs.slice().reverse());
   for (const g of recs) putGen(g);
   UI.limit = Math.max(UI.limit, 40);
@@ -427,6 +440,8 @@ async function retry(g) {
   }
   const bad = validate();
   if (bad) { C.toast(bad, 'bad'); return; }
+  let parts;
+  try { parts = await refParts(g.params); } catch (err) { C.toast(err?.message || String(err), 'bad'); return; }
   g.status = 'wait';
   g.error = '';
   putGen(g);
@@ -434,7 +449,7 @@ async function retry(g) {
     try {
       C.pending(1);
       UI.queueKeys = [...UI.queueKeys, g.id];
-      await C.Gen.genEnqueue({ apiKey: C.apiKey(), jobs: [{ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) }] });
+      await C.Gen.genEnqueue({ apiKey: C.apiKey(), jobs: [{ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)), ...(parts.length ? { parts } : {}) }] });
     } catch (err) { g.status = 'stop'; g.error = String(err?.message || err); putGen(g); } finally { C.pending(-1); }
     C.sync();
   } else { LQ.items.push(g); if (!LQ.busy) processLocal(); }
@@ -582,7 +597,7 @@ function stepViewer(d) {
 const shortModel = (m) => (SCENE_MODELS.find(([k]) => k === m)?.[1] || m).replace('NAI Diffusion ', '');
 
 function applyParams(p, withSeed, seed) {
-  const keep = { tab: SC.tab, grid: SC.grid, hgrid: SC.hgrid, stab: SC.stab, open: SC.open, count: SC.count, autocomplete: SC.autocomplete, fontSize: SC.fontSize };
+  const keep = { tab: SC.tab, grid: SC.grid, hgrid: SC.hgrid, stab: SC.stab, open: SC.open, count: SC.count, autocomplete: SC.autocomplete, fontSize: SC.fontSize, refKind: SC.refKind, autoText: p.autoText ?? SC.autoText };
   Object.assign(SC, DEF, JSON.parse(JSON.stringify(p)), keep);
   SC.seed = withSeed ? String(seed) : '';
   save();
@@ -598,7 +613,7 @@ function renderViewer() {
   const list = viewerList();
   const g = list[UI.viewer.i];
   if (!g) { closeViewer(); return; }
-  const img = h('img', { class: `sv-img${UI.viewer.zoom ? ' zoom' : ''}`, alt: `시드 ${g.seed}` });
+  const img = h('img', { class: `sv-img${UI.viewer.zoom ? ' zoom' : ''}${g.params?.transparent || g.tool === 'bg-removal' ? ' clear' : ''}`, alt: `시드 ${g.seed}` });
   urlFor(g.imgId).then((u) => { if (u) img.src = u; });
   let sx = 0, sy = 0;
   const stage = h('div', { class: `sv-stage${UI.viewer.zoom ? ' zoom' : ''}`,
@@ -611,14 +626,15 @@ function renderViewer() {
   root.append(
     h('div', { class: 'sv-top' },
       h('div', { class: 'sv-head' }, h('b', { class: 'sv-count' }, `${UI.viewer.i + 1} / ${list.length}`),
-        h('span', { class: 'sv-sub' }, `${shortModel(p.model)}${e.medium ? ' Medium' : ''} · ${g.width}×${g.height} · ${e.steps}스텝 · ${C.when(g.created)}`)),
+        h('span', { class: 'sv-sub' }, `${shortModel(p.model)}${e.medium ? ' Medium' : ''} · ${g.width}×${g.height} · ${e.steps}스텝${e.refs ? ` · 레퍼런스 ${e.refs}` : ''} · ${C.when(g.created)}`)),
       h('button', { class: 'btn ghost close', onclick: closeViewer }, '닫기')),
     stage,
     h('button', { type: 'button', class: 'sv-seed', onclick: () => C.copy(String(g.seed), '시드') }, `Seed ${g.seed}`, h('span', { class: 'muted small' }, ' 눌러서 복사')),
     h('div', { class: 'sv-actions' },
       h('button', { class: 'btn', onclick: () => { SC.seed = String(g.seed); save(); renderSheet(true); C.toast('시드를 넣었어요', 'ok'); } }, '시드 적용'),
-      h('button', { class: 'btn', onclick: () => { applyParams(p, false); C.toast('설정을 불러왔어요 (시드 빼고)', 'ok'); } }, '설정 쓰기'),
-      h('button', { class: 'btn', onclick: () => { applyParams(p, true, g.seed); C.toast('설정과 시드를 불러왔어요', 'ok'); } }, '설정+시드'),
+      h('button', { class: 'btn', onclick: () => { applyParams(p, false); C.toast(`설정을 불러왔어요 (시드 빼고)${refNote()}`, 'ok'); } }, '설정 쓰기'),
+      h('button', { class: 'btn', onclick: () => { applyParams(p, true, g.seed); C.toast(`설정과 시드를 불러왔어요${refNote()}`, 'ok'); } }, '설정+시드'),
+      h('button', { class: 'btn', onclick: async () => { const b = await store.imageGet(g.imgId); if (b) addRef(b, g.imgId); } }, '레퍼런스로'),
       C.confirmBtn('지우기', '한 번 더', () => { deleteGen(g); UI.viewer.ids = UI.viewer.ids.filter((x) => x !== g.id); const n = viewerList().length; if (!n) closeViewer(); else { UI.viewer.i = Math.min(UI.viewer.i, n - 1); renderViewer(); } }, 'btn danger')),
     h('div', { class: 'sv-bar' },
       h('button', { class: 'btn nav-arrow', onclick: () => stepViewer(-1), 'aria-label': '이전' }, '‹'),
@@ -704,11 +720,12 @@ export function renderSheet(rebuild = false) {
     modelRow(),
     promptBlock(),
     charBlock(),
+    refBlock(),
     settingsBlock(),
     h('div', { class: 'row wrap gap6 sc-tools' },
       h('button', { type: 'button', class: 'btn small', onclick: openNotes }, '📒 노트'),
       h('label', { class: 'btn small file-btn' }, 'PNG에서 불러오기', h('input', { type: 'file', accept: 'image/png', hidden: true, onchange: (e) => importPng(e.target.files?.[0], e.target) })),
-      C.confirmBtn('프롬프트 비우기', '한 번 더', () => { SC.prompt = ''; SC.negative = ''; SC.chars = []; save(); renderSheet(true); }, 'btn small ghost danger')));
+      C.confirmBtn('프롬프트 비우기', '한 번 더', () => { SC.prompt = ''; SC.negative = ''; SC.chars = []; SC.refs = []; save(); renderSheet(true); }, 'btn small ghost danger')));
   // 입력 중에는 생성 줄을 숨겨 키보드 위 공간을 프롬프트 칸에 준다
   body.addEventListener('focusin', (e) => {
     if (!e.target.matches('textarea, input[type=text]')) return;
@@ -735,6 +752,12 @@ function modelRow() {
   return h('div', { class: 'sc-model-row' }, sel,
     isV5Full(SC.model) ? h('div', { class: 'seg' }, [['high', 'High'], ['medium', 'Medium']].map(([v, l]) =>
       h('button', { type: 'button', class: `seg-b${SC.effort === v ? ' on' : ''}`, onclick: () => { SC.effort = v; save(); renderSheet(true); } }, l))) : null);
+}
+// 켜고 끄는 줄 (제목 + 한 줄 설명 + 스위치)
+function switchRow(title, desc, get, set) {
+  const b = h('button', { type: 'button', class: `sc-switch${get() ? ' on' : ''}`, 'aria-pressed': get() ? 'true' : 'false', 'aria-label': title,
+    onclick: () => { set(!get()); save(); b.classList.toggle('on', get()); b.setAttribute('aria-pressed', get() ? 'true' : 'false'); } }, h('span'));
+  return h('div', { class: 'row between ac-row' }, h('div', {}, h('b', {}, title), h('p', { class: 'muted small' }, desc)), b);
 }
 
 // 칸 안쪽 탭 (novelai.net의 Base Prompt / Undesired Content처럼 칸 안 왼쪽 위에 있다)
@@ -875,6 +898,186 @@ function charBlock() {
     n ? h('p', { class: 'muted small' }, '인원 태그(2girls 등)는 위 프롬프트에, 캐릭터 칸에는 girl/boy만 써요.') : null);
 }
 
+// ---------------------------------------------------------------- 정밀 레퍼런스 (novelai.net의 Precise Reference)
+// 원본 그림은 images에 ref_<id>로 한 번만 저장하고, 설정(SC.refs)에는 종류·세기만 둔다. 예약·기록에도 같이 남아서 '다시 생성'·'설정 쓰기'가 된다.
+// 생성 서비스에는 크기를 맞춘 PNG를 gen/ref/에 한 번만 써 두고 여러 장이 같이 쓴다(keep).
+let REFS = [];  // 넣어 본 레퍼런스 [{id, w, h, src, at}] (최신이 앞)
+const R = { open: false, busy: false };
+const REF_KEEP = 24;
+const REF_TOOLS = new Set(['enhance', 'i2i', 'variations']);
+const KIND_NAME = Object.fromEntries(REF_KINDS.map(([k, l]) => [k, l]));
+const refCost = (p, n) => activeRefs(p.refs, p.model).length * REF_ANLAS * n;
+const refNote = () => { const n = activeRefs(SC.refs, SC.model).length; return n ? ` · 레퍼런스 ${n}장 (그림마다 +${n * REF_ANLAS} Anlas)` : ''; };
+// 도구에 쓸 레퍼런스: 지금 시트에 켜 둔 것, 없으면 그 그림을 뽑을 때 쓴 것
+const toolRefs = (g) => { const m = g.params?.model; const now = activeRefs(SC.refs, m); return now.length ? JSON.parse(JSON.stringify(now)) : activeRefs(g.params?.refs, m); };
+
+async function refSource(id) {
+  const b = await store.imageGet(`ref_${id}`);
+  if (!b) throw new Error('레퍼런스 그림이 지워졌어요. 빼고 다시 넣어 주세요');
+  return b;
+}
+// {director_ref_0: Blob, …} — 도구용
+async function refBlobs(params) {
+  const mode = refMode(params.model), out = {};
+  const list = activeRefs(params.refs, params.model);
+  for (let i = 0; i < list.length; i++) out[partName(i)] = await prepareRef(await refSource(list[i].id), mode);
+  return out;
+}
+const refWrites = new Map();
+function refFile(id, mode) {
+  const path = `gen/ref/${id}_${mode}.png`;
+  if (!refWrites.has(path)) {
+    const job = (async () => {
+      const ok = await C.Filesystem.stat({ path, directory: 'DATA' }).then((f) => Number(f.size) > 0, () => false);
+      if (!ok) await writeIn(path, await prepareRef(await refSource(id), mode));
+      return path;
+    })();
+    refWrites.set(path, job);
+    job.finally(() => refWrites.delete(path)).catch(() => {});
+  }
+  return refWrites.get(path);
+}
+// 생성 요청에 붙일 파일 목록. 그림이 없으면 빼고 보내지 않고 알린다.
+async function refParts(params) {
+  const mode = refMode(params.model);
+  const list = activeRefs(params.refs, params.model);
+  if (!C.native) { for (const r of list) await refSource(r.id); return []; }
+  const parts = [];
+  for (let i = 0; i < list.length; i++) parts.push({ name: partName(i), path: await refFile(list[i].id, mode), type: 'image/png', keep: true });
+  return parts;
+}
+// 앱을 켤 때 대기 중인 그림이 없으면 만들어 둔 파일을 비운다 (필요하면 다시 만든다)
+function cleanRefFiles() {
+  if (!C.native || G.some((g) => g.status === 'wait' || g.status === 'run')) return;
+  C.Filesystem.rmdir({ path: 'gen/ref', directory: 'DATA', recursive: true }).catch(() => {});
+}
+const refInUse = (id) => SC.refs.some((r) => r.id === id) || G.some((g) => (g.status === 'wait' || g.status === 'run') && g.params?.refs?.some((r) => r.id === id));
+async function dropRefImage(id) {
+  REFS = REFS.filter((x) => x.id !== id);
+  await store.imageDelete(`ref_${id}`).catch(() => {});
+  const u = urls.get(`ref_${id}`);
+  if (u) URL.revokeObjectURL(u);
+  urls.delete(`ref_${id}`);
+}
+function putRef(id) {
+  if (SC.refs.length >= REF_MAX) { C.toast(`레퍼런스는 ${REF_MAX}장까지예요`, 'bad'); return false; }
+  const kind = SC.refKind === 'outfit' && refMode(SC.model) !== 'v5' ? 'char' : SC.refKind;
+  SC.refs.push({ id, kind, same: defaultSame(kind), strength: 1, fidelity: 1, on: true });
+  const x = REFS.find((y) => y.id === id);
+  if (x) { x.at = Date.now(); REFS = [x, ...REFS.filter((y) => y !== x)]; }
+  store.kvSet('refs', REFS).catch(() => {});
+  save();
+  return true;
+}
+async function addRef(blob, src = '') {
+  if (R.busy) return false;
+  R.busy = true;
+  try {
+    const old = src && REFS.find((x) => x.src === src);
+    let id = old?.id;
+    if (!id) {
+      let w, hh;
+      try { [w, hh] = await imageSize(blob); } catch { throw new Error('이 그림은 열 수 없어요. PNG나 JPG로 넣어 주세요'); }
+      const k = 2048 / Math.max(w, hh);
+      const keep = k < 1 ? await shrinkPng(blob, Math.round(w * k), Math.round(hh * k)) : blob;
+      id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      await store.imagePut(`ref_${id}`, keep);
+      REFS.unshift({ id, w, h: hh, src, at: Date.now() });
+      for (const x of REFS.slice(REF_KEEP).filter((y) => !refInUse(y.id))) await dropRefImage(x.id);
+    }
+    if (!putRef(id)) return false;
+    renderSheet(true);
+    renderGoBar();
+    C.toast(refMode(SC.model) ? `레퍼런스에 넣었어요 (${KIND_NAME[SC.refs[SC.refs.length - 1].kind]})` : '레퍼런스에 넣었어요. 이 모델은 V5·V4.5로 바꿔야 쓸 수 있어요', 'ok');
+    return true;
+  } catch (e) { C.toast(e?.message || String(e), 'bad'); return false; } finally { R.busy = false; }
+}
+async function shrinkPng(blob, w, hh) {
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement('canvas');
+  c.width = w; c.height = hh;
+  const x = c.getContext('2d');
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(bmp, 0, 0, w, hh);
+  bmp.close?.();
+  return canvasPng(c);
+}
+
+function refCard(r, i) {
+  const mode = refMode(SC.model);
+  const on = r.on !== false;
+  const usable = mode === 'v5' || (mode === 'v45' && r.kind !== 'outfit');
+  const img = h('img', { alt: `레퍼런스 ${i + 1}` });
+  const pic = h('div', { class: 'rf-pic' }, img);
+  urlFor(`ref_${r.id}`).then((u) => { if (u) img.src = u; else { img.remove(); pic.append(h('span', { class: 'rf-gone' }, '그림 없음')); } });
+  const sel = h('select', { 'aria-label': '무엇을 따라갈지', onchange: (e) => { r.kind = e.target.value; r.same = defaultSame(r.kind); SC.refKind = r.kind; save(); renderSheet(true); renderGoBar(); } },
+    REF_KINDS.filter(([k]) => k !== 'outfit' || mode !== 'v45' || r.kind === 'outfit').map(([v, l]) => h('option', { value: v }, l)));
+  sel.value = r.kind;
+  const del = iconBtn(IC.trash, { class: 'cp-ib', 'aria-label': '레퍼런스 빼기', onclick: () => { SC.refs.splice(i, 1); save(); renderSheet(true); renderGoBar(); } });
+  const head = h('div', { class: 'cp-head rf-head' }, pic, h('div', { class: 'rf-sel' }, sel),
+    iconBtn(IC.check, { class: `cp-ib cp-on${on ? ' on' : ''}`, 'aria-label': on ? '이 레퍼런스 끄기' : '이 레퍼런스 켜기', 'aria-pressed': on ? 'true' : 'false', onclick: () => { r.on = !on; save(); renderSheet(true); renderGoBar(); } }),
+    del);
+  const card = h('div', { class: `cp-card rf-card${on && usable ? '' : ' off'}` }, head);
+  if (!usable) { card.append(h('p', { class: 'muted small rf-body' }, mode ? '의상은 V5에서만 돼요. 지금은 빼고 생성해요.' : '이 모델은 레퍼런스를 못 써요. 지금은 빼고 생성해요.')); return card; }
+  if (!on) return card;
+  const max = mode === 'v5' ? 5 : 1;
+  const bar = h('input', { type: 'range', min: 0, max: 1000, step: 1, value: Math.round(strengthToBar(strengthOf(r, mode), max) * 1000), 'aria-label': '세기',
+    oninput: (e) => { r.strength = barToStrength(Number(e.target.value) / 1000, max); box.value = r.strength; save(); } });
+  const box = h('input', { class: 'rf-num', type: 'text', inputmode: 'decimal', value: strengthOf(r, mode), 'aria-label': '세기 직접 입력',
+    onfocus: (e) => e.target.select(), onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
+    onchange: (e) => { const v = Number(String(e.target.value).replace(',', '.')); if (Number.isFinite(v) && String(e.target.value).trim()) r.strength = Math.max(-10, Math.min(10, v)); e.target.value = strengthOf(r, mode); bar.value = Math.round(strengthToBar(strengthOf(r, mode), max) * 1000); save(); } });
+  const body = h('div', { class: 'rf-body' }, h('div', { class: 'sl rf-sl' }, h('span', { class: 'rf-l' }, '세기'), bar, box));
+  if (mode === 'v45') {
+    const out = h('span', { class: 'rf-num' }, Number(r.fidelity ?? 1).toFixed(2));
+    body.append(h('div', { class: 'sl rf-sl' }, h('span', { class: 'rf-l' }, '충실도'), h('input', { type: 'range', min: 0, max: 1, step: 0.05, value: r.fidelity ?? 1, 'aria-label': '충실도', oninput: (e) => { r.fidelity = Number(e.target.value); out.textContent = r.fidelity.toFixed(2); save(); } }), out));
+  } else if (r.kind === 'cs' || r.kind === 'char') {
+    const sw = switchRow('같은 의상 우선', '끄면 옷은 프롬프트를 따라요', () => r.same ?? defaultSame(r.kind), (v) => { r.same = v; });
+    sw.classList.add('rf-same');
+    body.append(sw);
+  }
+  card.append(body);
+  return card;
+}
+function refBlock() {
+  const mode = refMode(SC.model);
+  const on = activeRefs(SC.refs, SC.model).length;
+  const full = SC.refs.length >= REF_MAX;
+  return h('section', { class: 'sc-sec sc-refs' },
+    h('div', { class: 'cp-box' }, h('div', { class: 'cp-top' },
+      h('div', { class: 'cp-title' }, h('b', {}, '레퍼런스'), h('span', { class: 'muted' }, mode
+        ? `넣은 그림의 캐릭터·그림체${mode === 'v5' ? '·의상' : ''}을 따라 그려요. 넣은 그림 1장마다 생성할 때 +${REF_ANLAS} Anlas.` : 'V5와 V4.5에서만 쓸 수 있어요.')),
+      iconBtn(IC.plus, { class: 'cp-add', 'aria-label': '레퍼런스 추가', disabled: full || !mode, onclick: openRefs }))),
+    SC.refs.map(refCard),
+    on && isV5Full(SC.model) && SC.effort === 'medium' ? h('p', { class: 'muted small' }, '레퍼런스를 쓰는 동안은 Medium 대신 High로 생성해요 (NAI가 Medium에서 막아 뒀어요).') : null,
+    on > 1 && SC.refs.filter((r) => r.on !== false && r.kind !== 'style').length > 1 ? h('p', { class: 'muted small' }, '캐릭터를 여러 장 넣으면 따로 나오지 않고 한 명으로 섞여요.') : null);
+}
+
+// 추가 창: 갤러리 / 전에 쓴 것 / 뽑은 그림
+function openRefs() { R.open = true; renderRefs(); }
+function closeRefs() { R.open = false; renderRefs(); }
+function renderRefs() {
+  const root = document.getElementById('srefs');
+  root.innerHTML = '';
+  root.hidden = !R.open;
+  document.body.classList.toggle('sheet-open', Z.open || P.open || R.open || T.open || N.open);
+  if (!R.open) return;
+  const done = doneList().slice(0, 90);
+  const cell = (id, label, fn) => {
+    const img = h('img', { alt: label, loading: 'lazy' });
+    urlFor(id).then((u) => { if (u) img.src = u; });
+    return h('button', { type: 'button', class: 'thumb-cell', onclick: fn }, img);
+  };
+  root.append(h('div', { class: 'sheet-back', onclick: closeRefs }),
+    h('div', { class: 'sheet-panel', role: 'dialog', 'aria-label': '레퍼런스 추가' },
+      h('div', { class: 'row between' }, h('div', { class: 'sheet-title' }, '레퍼런스 추가'), h('button', { class: 'btn small ghost', onclick: closeRefs }, '닫기')),
+      h('label', { class: 'btn primary wide file-btn rf-gal' }, '갤러리에서 고르기', h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f && await addRef(f)) closeRefs(); } })),
+      h('p', { class: 'muted small' }, '배경이 단순하고 머리부터 발끝까지 나온 그림이 가장 잘 돼요.'),
+      REFS.length ? [h('b', {}, '전에 쓴 그림'), h('div', { class: 'thumb-pick rf-pool' }, REFS.map((x) => cell(`ref_${x.id}`, '전에 쓴 레퍼런스', () => { if (putRef(x.id)) { closeRefs(); renderSheet(true); renderGoBar(); } })))] : null,
+      h('b', {}, '뽑은 그림'),
+      done.length ? h('div', { class: 'thumb-pick' }, done.map((g) => cell(g.imgId, `시드 ${g.seed}`, async () => { const b = await store.imageGet(g.imgId); if (b && await addRef(b, g.imgId)) closeRefs(); })))
+        : h('p', { class: 'empty' }, '아직 뽑은 그림이 없어요.')));
+}
+
 // ---------------------------------------------------------------- 캐릭터 위치 화면 (novelai.net의 Character Positions)
 // 그림 비율 그대로의 캔버스. 캐릭터를 골라 누르거나 끌면 그 자리로. V5는 자유 위치, V4·V4.5는 5×5 칸(0.1~0.9)에 맞춘다.
 const P = { open: false, sel: 0 };
@@ -1007,7 +1210,7 @@ function renderSize() {
   if (!root) return;
   root.innerHTML = '';
   root.hidden = !Z.open;
-  document.body.classList.toggle('sheet-open', Z.open || P.open || T.open || N.open);
+  document.body.classList.toggle('sheet-open', Z.open || P.open || R.open || T.open || N.open);
   if (!Z.open) return;
   const steps = sceneEffective(SC).steps;
   const tag = (w, hh) => {
@@ -1068,6 +1271,8 @@ function settingsBlock() {
       pick('noise', NOISE_SCHEDULES, { label: '노이즈 스케줄' }),
       pick('quality', QUALITY_PRESETS, { label: '품질 태그 추가', disabled: !v5 }),
       pick('ucPreset', UC_PRESETS, { label: 'UC 프리셋', disabled: !v5 || e.medium })),
+    isV5(SC.model) ? switchRow('투명 배경', '배경 없이 캐릭터만 투명한 PNG로 뽑아요 (V5)', () => SC.transparent, (v) => { SC.transparent = v; }) : null,
+    isV5(SC.model) ? switchRow('따옴표 글자 넣기', '프롬프트에 "HELLO"처럼 쓰면 그림에 그 글자를 그려요 (V5)', () => SC.autoText, (v) => { SC.autoText = v; }) : null,
     h('div', { class: 'row between ac-row' },
       h('div', {}, h('b', {}, '태그 자동완성'), h('p', { class: 'muted small' }, '켜면 입력 중에 태그 후보가 한 줄로 떠요 (한글로 찾기 가능)')),
       h('button', { type: 'button', class: `sc-switch${SC.autocomplete ? ' on' : ''}`, 'aria-pressed': SC.autocomplete ? 'true' : 'false', 'aria-label': '태그 자동완성', onclick: (ev) => { SC.autocomplete = !SC.autocomplete; save(); ev.currentTarget.classList.toggle('on', SC.autocomplete); ev.currentTarget.setAttribute('aria-pressed', SC.autocomplete ? 'true' : 'false'); if (!SC.autocomplete) document.querySelectorAll('.ed-sug').forEach((x) => { x.hidden = true; }); } }, h('span'))),
@@ -1096,6 +1301,8 @@ export function renderGoBar() {
   const busy = busyCount();
   const running = G.some((g) => g.status === 'run');
   const n = Math.max(1, Math.round(SC.count) || 1);
+  const rc = refCost(SC, n);
+  if (UI.refOk && UI.refOk !== rc) UI.refOk = 0;
   const info = [];
   if (sub?.usage) info.push(h('span', { class: `go-usage${sub.usage.percent <= 10 ? ' low' : ''}` }, `Opus 무료 ${sub.usage.percent}% 남음`, h('span', { class: 'muted' }, ` (약 ${Math.round(sub.usage.percent * IMAGES_PER_PERCENT).toLocaleString('ko-KR')}장)`)));
   else if (sub) info.push(h('span', {}, `Anlas ${(sub.anlas ?? 0).toLocaleString('ko-KR')}`));
@@ -1118,9 +1325,9 @@ export function renderGoBar() {
             onfocus: (ev) => ev.target.select(), onchange: commit, onkeydown: (ev) => { if (ev.key === 'Enter') ev.target.blur(); } })),
         h('button', { type: 'button', onclick: () => step(1), 'aria-label': '한 장 더' }, '+')),
       // novelai.net의 "Generate 1 Image [0 ⚘]"처럼: 올리브 버튼, 오른쪽 검은 칸에 비용
-      h('button', { type: 'button', class: `go-btn${busy ? ' queue' : ''}`, onclick: reserve },
-        h('b', {}, busy ? `${n}장 예약 추가` : `${n}장 생성`),
-        h('span', { class: `go-cost ${free ? 'free' : 'paid'}` }, free ? '무료' : '유료'))));
+      h('button', { type: 'button', class: `go-btn${busy ? ' queue' : ''}${rc || window.innerWidth <= 380 ? ' two' : ''}`, onclick: reserve },
+        h('b', {}, UI.refOk ? '한 번 더 누르기' : busy ? `${n}장 예약 추가` : `${n}장 생성`),
+        h('span', { class: `go-cost ${free && !rc ? 'free' : 'paid'}` }, rc ? `${free ? '' : '유료+'}${rc} Anlas` : free ? '무료' : '유료'))));
   updateFill();  // 생성 줄 높이가 바뀌면(대기 줄이 생기면) 큰 칸 높이도 다시 맞춘다
 }
 
@@ -1150,15 +1357,24 @@ async function readPngText(file) {
   return out;
 }
 const QSUFFIX = [', very aesthetic, masterpiece, no text', ', very aesthetic, amazing quality, no text'];
+// 그림에 적힌 프롬프트에서 자동으로 붙은 것(따옴표 글자·품질 태그·투명 배경)을 떼어 낸다
+function splitPrompt(m) {
+  let prompt = m.v4_prompt?.caption?.base_caption ?? m.prompt ?? '';
+  let quality = 'none', transparent = false;
+  const chars = (m.v4_prompt?.caption?.char_captions || []).map((c) => ({ prompt: c.char_caption || '', center: c.centers?.[0] || { x: 0.5, y: 0.5 } }));
+  const bare = stripAutoText(prompt);
+  if (bare !== prompt && applyAutoText(bare, chars, Boolean(m.v4_prompt?.use_coords)) === prompt) prompt = bare;
+  QSUFFIX.forEach((s, i) => { if (prompt.endsWith(s)) { prompt = prompt.slice(0, -s.length); quality = i ? 'light' : 'standard'; } });
+  if (m.tag_hint_transparent_background) { transparent = true; if (prompt.endsWith(TRANSPARENT)) prompt = prompt.slice(0, -TRANSPARENT.length); }
+  return { prompt, quality, transparent };
+}
 async function importPng(file, input) {
   if (!file) return;
   try {
     const t = await readPngText(file);
     if (!t.Comment) throw new Error('NovelAI 생성 정보가 없는 그림이에요.');
     const m = JSON.parse(t.Comment);
-    let prompt = m.v4_prompt?.caption?.base_caption ?? m.prompt ?? '';
-    let quality = 'none';
-    QSUFFIX.forEach((s, i) => { if (prompt.endsWith(s)) { prompt = prompt.slice(0, -s.length); quality = i ? 'light' : 'standard'; } });
+    const { prompt, quality, transparent } = splitPrompt(m);
     const ucBase = m.v4_negative_prompt?.caption?.base_caption ?? m.uc ?? '';
     const pc = m.v4_prompt?.caption?.char_captions || [];
     const nc = m.v4_negative_prompt?.caption?.char_captions || [];
@@ -1166,6 +1382,7 @@ async function importPng(file, input) {
     SC.prompt = prompt;
     SC.negative = ucBase;
     SC.quality = isV5Full(SC.model) ? quality : 'none';
+    SC.transparent = transparent;
     SC.ucPreset = 'none';
     SC.chars = pc.map((c, i) => ({ prompt: c.char_caption || '', uc: nc[i]?.char_caption || '', enabled: true, pos: c.centers?.[0] ? { x: c.centers[0].x, y: c.centers[0].y } : { x: 0.5, y: 0.5 } }));
     SC.posMode = coords ? 'custom' : 'ai';
@@ -1450,6 +1667,7 @@ function thumbPicker(x) {
 export function sceneBack() {
   if (Z.open) { closeSize(false); return true; }
   if (P.open) { closePos(); return true; }
+  if (R.open) { closeRefs(); return true; }
   if (T.maskOpen) { closeMask(); return true; }
   if (T.open) { if (T.confirm) { T.confirm = false; renderTools(); } else closeTools(); return true; }
   if (UI.viewer) { closeViewer(); return true; }
@@ -1492,6 +1710,7 @@ const TOOLS = [
   ['colorize', '채색', 'Director'],
   ['emotion', '표정 바꾸기', 'Director'],
   ['declutter', '정리', 'Director · 글자·효과 지우기'],
+  ['pixel-snap', 'Pixel Snap', '도트 칸 맞추기 · 무료'],
 ];
 const TOOL_LABEL = Object.fromEntries(TOOLS.map(([k, l]) => [k, l]));
 const ALWAYS_PAID = new Set(['upscale', 'enhance', 'variations', 'bg-removal']);
@@ -1533,8 +1752,10 @@ async function imageSize(blob) { const b = await blobToBitmap(blob); const s = [
 
 // ---------------------------------------------------------------- 요청 만들기
 // 원본 설정으로 생성 요청을 만든 뒤 도구에 맞게 고친다. prompt를 주면 베이스 프롬프트를 바꿔 쓴다.
-function basePayload(g, seed, prompt) {
-  const p = { ...g.params, seed: '' };
+// 레퍼런스는 도구 창에서 '레퍼런스도 쓰기'를 켰을 때만 보낸다 (refs). 원본이 레퍼런스 때문에 High였다면 빼도 High로 둔다.
+function basePayload(g, seed, prompt, refs = []) {
+  const p = { ...g.params, seed: '', refs };
+  if (activeRefs(g.params?.refs, g.params?.model).length) p.effort = 'high';
   if (typeof prompt === 'string') p.prompt = prompt;
   if (!String(p.prompt || '').trim()) p.prompt = 'masterpiece';
   const payload = buildScenePayload(p, seed);
@@ -1544,9 +1765,8 @@ function basePayload(g, seed, prompt) {
 }
 function setSize(payload, w, hh) { payload.parameters.width = w; payload.parameters.height = hh; }
 function addSuffix(payload, suffix) {
-  const trim = (t) => String(t).replace(/[,\s]+$/, '');
-  payload.input = trim(payload.input) + suffix;
-  payload.parameters.v4_prompt.caption.base_caption = trim(payload.parameters.v4_prompt.caption.base_caption) + suffix;
+  payload.input = addBeforeText(payload.input, suffix);
+  payload.parameters.v4_prompt.caption.base_caption = payload.input;
 }
 
 // 도구 하나를 작업 목록으로: [{body, url, files:{image?, mask?}, inline?, alt?, size:[w,h], params}]
@@ -1557,6 +1777,10 @@ async function buildToolJobs(g, tool, o) {
   const seed = () => randomSeed();
   const fitW = r64(sw), fitH = r64(sh);
   const prompt = typeof o.prompt === 'string' ? o.prompt : g.params?.prompt;
+  const refs = o.useRefs && REF_TOOLS.has(tool) ? toolRefs(g) : [];
+  const refFiles = refs.length ? await refBlobs({ ...g.params, refs }) : {};
+  const params = { ...g.params, prompt, refs };
+  if (activeRefs(g.params?.refs, g.params?.model).length) params.effort = 'high';
   if (tool === 'upscale') {
     if (sw * sh > MAX_PIXELS) throw new Error('이 그림은 너무 커서 업스케일할 수 없어요 (최대 약 3.1MP)');
     return [{ url: `${IMG_HOST}/ai/upscale`, body: { image: 'image', model: 'nai-diffusion-5-curated', declared_blur_sigma: 0 }, files: { image: src }, size: [sw * 2, sh * 2] }];
@@ -1564,21 +1788,21 @@ async function buildToolJobs(g, tool, o) {
   if (tool === 'enhance') {
     const max = o.level === 'max';
     const s = seed();
-    const payload = basePayload(g, s, prompt);
+    const payload = basePayload(g, s, prompt, refs);
     payload.action = 'img2img';
     Object.assign(payload.parameters, { image: 'image', strength: Number(o.strength ?? 0.5), noise: Number(o.noise ?? 0), color_correct: false });
     if (max) {
       setSize(payload, fitW, fitH);
       payload.parameters.upscaled_enhance = true;
       const img = sw === fitW && sh === fitH ? src : await resizePng(src, fitW, fitH);
-      return [{ body: payload, files: { image: img }, size: [Math.round(fitW * 1.76), Math.round(fitH * 1.76)], params: { ...g.params, prompt } }];
+      return [{ body: payload, files: { image: img, ...refFiles }, size: [Math.round(fitW * 1.76), Math.round(fitH * 1.76)], params }];
     }
     const iw = Math.round(sw * 1.5), ih = Math.round(sh * 1.5);
     const rw = r64(iw), rh = r64(ih);
     if (rw * rh > MAX_PIXELS) throw new Error('1.5배로 키우면 너무 커요 (최대 약 3.1MP). Max✨를 써 보세요');
     setSize(payload, rw, rh);
     if (/nai-diffusion-(4-5|5)/.test(payload.model)) addSuffix(payload, ', -2::upscaled, blurry::,');
-    return [{ body: payload, files: { image: await resizePng(src, iw, ih) }, size: [rw, rh], params: { ...g.params, prompt } }];
+    return [{ body: payload, files: { image: await resizePng(src, iw, ih), ...refFiles }, size: [rw, rh], params }];
   }
   if (tool === 'i2i' || tool === 'variations') {
     const img = await resizePng(src, fitW, fitH);
@@ -1586,12 +1810,12 @@ async function buildToolJobs(g, tool, o) {
     const out = [];
     for (let i = 0; i < n; i++) {
       const s = tool === 'variations' ? ((g.seed || 0) + i + 1) % MAX_SEED : (o.keepSeed && g.seed ? g.seed : seed());
-      const payload = basePayload(g, s, prompt);
+      const payload = basePayload(g, s, prompt, refs);
       payload.action = 'img2img';
       setSize(payload, fitW, fitH);
       Object.assign(payload.parameters, { image: 'image', strength: Number(tool === 'variations' ? 0.8 : o.strength ?? 0.7), noise: Number(tool === 'variations' ? 0.1 : o.noise ?? 0.2) });
       if (tool === 'variations') payload.parameters.extra_noise_seed = g.seed || s;
-      out.push({ body: payload, files: { image: img }, size: [fitW, fitH], seed: s, params: { ...g.params, prompt } });
+      out.push({ body: payload, files: { image: img, ...refFiles }, size: [fitW, fitH], seed: s, params });
     }
     return out;
   }
@@ -1607,7 +1831,7 @@ async function buildToolJobs(g, tool, o) {
     const strength = Number(o.strength ?? 1);
     Object.assign(payload.parameters, { image: 'image', mask: 'mask', add_original_image: true, inpaintImg2ImgStrength: strength });
     if (strength < 1) payload.parameters.img2img = { strength, color_correct: true };
-    return [{ body: payload, files: { image: await resizePng(src, fitW, fitH), mask: await maskPng(fitW, fitH) }, size: [fitW, fitH], params: { ...g.params, prompt } }];
+    return [{ body: payload, files: { image: await resizePng(src, fitW, fitH), mask: await maskPng(fitW, fitH) }, size: [fitW, fitH], params }];
   }
   // Director: JSON(그림은 base64)로 먼저 보내고, 거절되면 multipart로 한 번 더 (어느 쪽이 맞는지 아직 확인 전)
   const body = { req_type: tool, width: sw, height: sh, image: 'image' };
@@ -1708,10 +1932,93 @@ const maskEmpty = () => {
   return true;
 };
 
+// ---------------------------------------------------------------- Pixel Snap: 도트 그림의 칸을 반듯하게 (폰 안에서 처리)
+const SNAP_COLORS = [[0, '그대로'], [64, '64색'], [32, '32색'], [16, '16색'], [8, '8색']];
+const snapSrc = { id: null, img: null, auto: null };
+async function snapData(g) {
+  if (snapSrc.id !== g.imgId) {
+    const bmp = await createImageBitmap(await store.imageGet(g.imgId));
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(bmp, 0, 0);
+    bmp.close?.();
+    const img = x.getImageData(0, 0, c.width, c.height);
+    Object.assign(snapSrc, { id: g.imgId, img, auto: detectCell(img) });
+  }
+  return snapSrc;
+}
+// 칸 하나를 k×k 픽셀로 키운다 (흐려지지 않게)
+function snapCanvas(out, k) {
+  const a = document.createElement('canvas');
+  a.width = out.width; a.height = out.height;
+  a.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
+  if (k === 1) return a;
+  const c = document.createElement('canvas');
+  c.width = out.width * k; c.height = out.height * k;
+  const x = c.getContext('2d');
+  x.imageSmoothingEnabled = false;
+  x.drawImage(a, 0, 0, c.width, c.height);
+  return c;
+}
+async function snapResult(g, o) {
+  const { img, auto } = await snapData(g);
+  const out = pixelSnap(img, { size: Number(o.cell) || auto.size, colors: Number(o.colors) || 0 });
+  return { out, auto, k: o.native ? 1 : Math.max(1, Math.round(out.cell)) };
+}
+function snapOpts(g, o) {
+  const box = h('div', { class: 'ps-prev' }, h('span', { class: 'muted small' }, '맞추는 중…'));
+  const note = h('p', { class: 'muted small' }, ' ');
+  const val = h('span', { class: 'sl-val' }, '');
+  const bar = h('input', { type: 'range', min: 2, max: 40, step: 0.1, value: Number(o.cell) || 8, oninput: (e) => { o.cell = Number(e.target.value); val.textContent = `${o.cell.toFixed(1)}px`; clearTimeout(snapOpts.t); snapOpts.t = setTimeout(draw, 160); } });
+  let turn = 0;
+  const draw = async () => {
+    const my = ++turn;
+    try {
+      const { out, auto, k } = await snapResult(g, o);
+      if (my !== turn) return;
+      const cv = snapCanvas(out, 1);
+      cv.style.width = `min(100%, ${(46 * out.width / out.height).toFixed(2)}vh)`;
+      box.replaceChildren(cv);
+      if (!o.cell) bar.value = auto.size;
+      val.textContent = o.cell ? `${Number(o.cell).toFixed(1)}px` : `자동 ${auto.size.toFixed(1)}px`;
+      note.textContent = `${out.width}×${out.height}칸 → ${out.width * k}×${out.height * k}로 저장${!o.cell && !auto.sure ? ' · 도트 그림이 아닌 것 같아요. 도트로 뽑은 그림에 쓰세요' : ''}`;
+    } catch (e) { note.textContent = `맞추지 못했어요: ${e?.message || e}`; }
+  };
+  setTimeout(draw, 30);
+  return [
+    h('p', { class: 'muted small' }, '도트로 뽑은 그림의 삐뚤빼뚤한 칸을 반듯하게 맞춰요. 일반 그림을 도트로 바꾸는 기능은 아니에요.'),
+    box, note,
+    h('label', { class: 'sl' }, h('span', { class: 'sl-head' }, h('span', {}, '칸 크기'), val), bar),
+    h('div', { class: 'row gap6' }, h('button', { type: 'button', class: 'btn small', onclick: () => { o.cell = 0; draw(); } }, '자동으로')),
+    h('label', { class: 'field' }, h('span', { class: 'field-label' }, '색 수'), h('select', { onchange: (e) => { o.colors = Number(e.target.value); draw(); } }, SNAP_COLORS.map(([v, l]) => h('option', { value: v, selected: Number(o.colors || 0) === v }, l)))),
+    h('label', { class: 'row gap6 check-row' }, h('input', { type: 'checkbox', checked: Boolean(o.native), onchange: (e) => { o.native = e.target.checked; draw(); } }), h('span', {}, '1칸 = 1픽셀로 작게 저장')),
+  ];
+}
+async function runPixelSnap(g, o) {
+  T.busy = true;
+  try {
+    const { out, k } = await snapResult(g, o);
+    const c = snapCanvas(out, k);
+    const ts = Date.now(), id = `s${ts}_0`;
+    await store.imagePut(id, await canvasPng(c));
+    const r = { id, no: 0, created: ts, status: 'done', seed: g.seed, params: g.params, width: c.width, height: c.height, error: '', imgId: id, tool: 'pixel-snap', toolLabel: 'Pixel Snap', source: g.id, toolOpts: o };
+    G.unshift(r);
+    putGen(r);
+    closeTools();
+    closeViewer();
+    SC.stab = 'gen';
+    save();
+    C.renderView();
+    C.toast('Pixel Snap을 마쳤어요', 'ok');
+  } catch (e) { C.toast(`맞추지 못했어요: ${e?.message || e}`, 'bad'); } finally { T.busy = false; }
+}
+
 // ---------------------------------------------------------------- 실행: 기록에 새 묶음을 만들고 생성 서비스 대기열에 넣는다
 const pendingCost = new Map();  // 묶음 created → {before, tool}
 async function runTool() {
   const g = T.g, tool = T.tool, o = { ...T.o };
+  if (tool === 'pixel-snap') { await runPixelSnap(g, o); return; }
   if (!C.apiKey() && !globalThis.__mock) { C.toast('설정(⚙)에서 NovelAI API 키를 먼저 넣어 주세요.', 'bad'); return; }
   if (tool === 'inpaint' && maskEmpty()) { C.toast('다시 그릴 곳을 먼저 칠해 주세요', 'bad'); return; }
   T.busy = true;
@@ -1830,6 +2137,7 @@ function openTools(g) {
 }
 function closeTools() { T.open = false; T.confirm = false; renderTools(); }
 function toolNeedsConfirm(tool) {
+  if (T.o.useRefs && REF_TOOLS.has(tool) && toolRefs(T.g).length) return true;
   if (ALWAYS_PAID.has(tool)) return true;
   return (TOOL_COSTS[tool]?.cost || 0) > 0;
 }
@@ -1872,6 +2180,10 @@ function renderTools() {
   if (tool === 'inpaint') opts.push(
     h('button', { class: 'btn wide', onclick: openMask }, T.mask && !maskEmpty() ? '🖌 칠한 곳 고치기' : '🖌 다시 그릴 곳 칠하기'),
     sliderO('strength', '원본 유지 (1 = 칠한 곳만 완전히 새로)', 0.1, 1, 0.05, 1), field('프롬프트 (칠한 곳에 그릴 것)', promptEd()));
+  const tr = REF_TOOLS.has(tool) ? toolRefs(g) : [];
+  if (tr.length) opts.push(h('label', { class: 'row gap6 check-row' }, h('input', { type: 'checkbox', checked: Boolean(o.useRefs), onchange: (e) => { o.useRefs = e.target.checked; T.confirm = false; renderTools(); } }),
+    h('span', {}, `레퍼런스 ${tr.length}장도 쓰기 (+${tr.length * REF_ANLAS * (tool === 'variations' ? 3 : 1)} Anlas)`)));
+  if (tool === 'pixel-snap') opts.push(...snapOpts(g, o));
   if (tool === 'colorize') opts.push(field('색 지정 (태그, 비워도 됨)', h('input', { type: 'text', value: o.prompt === p.prompt ? '' : o.prompt || '', placeholder: 'red hair, blue dress', oninput: (e) => { o.prompt = e.target.value; } })),
     field('바꾸는 정도', h('select', { onchange: (e) => { o.defry = Number(e.target.value); } }, DEFRY.map(([v, l]) => h('option', { value: v, selected: Number(o.defry) === v }, `${l} (${v})`)))));
   if (tool === 'emotion') opts.push(
@@ -1884,7 +2196,7 @@ function renderTools() {
   if ((tool === 'colorize' || tool === 'emotion') && o.prompt === p.prompt) o.prompt = '';
   const last = TOOL_COSTS[tool];
   const sub = C.sub();
-  const costLine = h('div', { class: 'tool-cost' },
+  const costLine = tool === 'pixel-snap' ? h('div', { class: 'tool-cost' }, h('b', { class: 'go-free' }, '무료'), h('span', { class: 'muted small' }, ' · 폰 안에서 처리해요')) : h('div', { class: 'tool-cost' },
     ALWAYS_PAID.has(tool) ? h('b', { class: 'go-paid' }, 'Anlas가 들어요') : h('span', { class: 'muted' }, 'Opus면 무료일 수 있어요'),
     h('span', { class: 'muted small' }, ' (해상도·설정에 따라 달라요)'),
     anlasOf(sub) != null ? h('span', { class: 'small' }, ` · 지금 잔액 ${anlasOf(sub).toLocaleString('ko-KR')}`) : null,
@@ -1910,10 +2222,7 @@ function renderTools() {
 // ---------------------------------------------------------------- 갤러리 그림 가져오기: 기록에 '가져온 그림' 묶음으로 (NAI 생성 정보가 있으면 프롬프트·설정도)
 function metaParams(m) {
   const p = snapshot();
-  let prompt = m.v4_prompt?.caption?.base_caption ?? m.prompt ?? '';
-  p.quality = 'none';
-  QSUFFIX.forEach((s, i) => { if (prompt.endsWith(s)) { prompt = prompt.slice(0, -s.length); p.quality = i ? 'light' : 'standard'; } });
-  p.prompt = prompt;
+  Object.assign(p, splitPrompt(m), { refs: [] });
   p.negative = m.v4_negative_prompt?.caption?.base_caption ?? m.uc ?? '';
   p.ucPreset = 'none';
   const pc = m.v4_prompt?.caption?.char_captions || [], nc = m.v4_negative_prompt?.caption?.char_captions || [];
@@ -1933,7 +2242,7 @@ async function importToHistory(files, input) {
   let withMeta = 0;
   for (let i = 0; i < list.length; i++) {
     const f = list[i];
-    let params = { ...snapshot(), prompt: '' }, seed = 0;
+    let params = { ...snapshot(), prompt: '', refs: [], transparent: false }, seed = 0;
     try {
       const t = await readPngText(f);
       if (t.Comment) { const m = JSON.parse(t.Comment); params = metaParams(m); seed = Number(m.seed) || 0; withMeta++; }
@@ -1954,4 +2263,4 @@ async function importToHistory(files, input) {
 }
 
 // 브라우저 시험용 (가짜 모드에서만)
-globalThis.__naiTools = { buildToolJobs, T, G: () => G, openTools };
+globalThis.__naiTools = { buildToolJobs, T, G: () => G, openTools, SC, addRef, refParts };

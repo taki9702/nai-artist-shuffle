@@ -1,6 +1,8 @@
 // NovelAI 요청: 그림 한 장과 구독 정보. 요청 형식은 NAI Style Lab(모바일/PC)과 같다.
 import { http, bodyText } from './platform.js';
 import { pngFromResponse } from './zip.js';
+import { addRefs, activeRefs } from './refs.js';
+import { applyAutoText } from './autotext.js';
 
 export const NAI_GEN_URL = 'https://image.novelai.net/ai/generate-image';
 export const NAI_SUB_URL = 'https://image.novelai.net/user/subscription';
@@ -161,6 +163,8 @@ const UC_TEXT = {
 };
 const HINT = { none: 0, standard: 1, heavy: 2, light: 3, human: 4 };
 
+const isV5Any = (model) => /^nai-diffusion-5/.test(String(model || ''));
+export const TRANSPARENT = ', transparent background';
 export const isV5Full = (model) => model === 'nai-diffusion-5-full';
 export const sceneSize = (s) => {
   if (s.size === 'custom') return [Number(s.width) || 832, Number(s.height) || 1216];
@@ -168,11 +172,13 @@ export const sceneSize = (s) => {
   return p ? [p[2], p[3]] : [832, 1216];
 };
 // Medium Effort(V5 Full 전용)는 NAI 화면처럼 14스텝·Euler Ancestral 고정, UC 프리셋·리스케일 없음.
+// 정밀 레퍼런스는 Medium에서 안 돼서, 켜져 있으면 novelai.net처럼 High로 보낸다.
 export function sceneEffective(s) {
-  const medium = isV5Full(s.model) && s.effort === 'medium';
+  const refs = activeRefs(s.refs, s.model).length;
+  const medium = isV5Full(s.model) && s.effort === 'medium' && !refs;
   const [width, height] = sceneSize(s);
   return {
-    medium, width, height,
+    medium, refs, width, height,
     model: medium ? 'nai-diffusion-5-full-medium' : s.model,
     steps: medium ? 14 : Math.max(1, Math.min(50, Math.round(Number(s.steps) || 23))),
     sampler: medium ? 'k_euler_ancestral' : s.sampler,
@@ -188,13 +194,16 @@ export function buildScenePayload(s, seed) {
   const e = sceneEffective(s);
   const base = String(s.prompt || '').trim();
   if (!base) throw new Error('프롬프트가 비어 있어요.');
-  const input = base + (QUALITY_TEXT[e.quality] || '');
+  const v5 = isV5Any(s.model);
+  const clear = v5 && Boolean(s.transparent);
+  let input = base + (clear && !/transparent background/i.test(base) ? TRANSPARENT : '') + (QUALITY_TEXT[e.quality] || '');
   const userUc = String(s.negative || '').trim();
   const negative = [UC_TEXT[e.ucPreset], userUc].filter(Boolean).join(', ');
   const custom = s.posMode === 'custom';
   const chars = (s.chars || []).filter((c) => c.enabled !== false && String(c.prompt || '').trim())
     .map((c) => ({ prompt: String(c.prompt).trim(), uc: String(c.uc || '').trim(), center: custom && c.pos ? { x: c.pos.x, y: c.pos.y } : { x: 0.5, y: 0.5 } }));
   const useCoords = custom && chars.length > 0;
+  if (v5 && s.autoText) input = applyAutoText(input, chars, useCoords);
   const parameters = {
     params_version: 4, width: e.width, height: e.height, scale: e.scale, sampler: e.sampler, steps: e.steps, seed, n_samples: 1, cfg_rescale: e.rescale,
     ...WEB_PARAMS,
@@ -206,6 +215,8 @@ export function buildScenePayload(s, seed) {
     negative_prompt: negative,
     characterPrompts: chars.map((c) => ({ prompt: c.prompt, uc: c.uc, center: c.center, enabled: true })),
   };
+  if (clear) parameters.tag_hint_transparent_background = true;
+  addRefs(parameters, s.refs, e.model);
   return { input, model: e.model, action: 'generate', parameters };
 }
 
@@ -215,6 +226,7 @@ export async function generatePayload(payload, apiKey) {
     const p = payload.parameters;
     return mockPng({ width: p.width, height: p.height }, p.seed);
   }
+  if (payload.parameters.director_reference_images_cached) throw new Error('레퍼런스는 폰 앱에서만 쓸 수 있어요.');
   let res;
   try {
     res = await http({ url: NAI_GEN_URL, method: 'POST', headers: naiHeaders(apiKey), json: payload, responseType: 'bytes', timeout: 120000 });

@@ -623,7 +623,7 @@ public class GenerationService extends Service {
     private void deleteInputs(JSONObject spec) {
         if (spec == null) return;
         JSONArray parts = spec.optJSONArray("parts");
-        if (parts != null) for (int i = 0; i < parts.length(); i++) { JSONObject p = parts.optJSONObject(i); if (p != null) new File(getFilesDir(), p.optString("path")).delete(); }
+        if (parts != null) for (int i = 0; i < parts.length(); i++) { JSONObject p = parts.optJSONObject(i); if (p != null && !p.optBoolean("keep", false)) new File(getFilesDir(), p.optString("path")).delete(); }  // keep: 여러 장이 같이 쓰는 레퍼런스 그림
         JSONObject inline = spec.optJSONObject("inline");
         if (inline != null) new File(getFilesDir(), inline.optString("path")).delete();
     }
