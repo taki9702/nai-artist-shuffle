@@ -30,7 +30,7 @@ const A = {
   view: 'sort', letter: 'A', cursor: {}, scope: 'new', gal: 1,
   col: 'star', kind: 'q', folder: {}, pad: 'q', common: { ...DEF_COMMON },
   mix: { artists: [], mode: 'mix', count: 4, randW: false, slots: newSlots() },
-  seedV: 0,
+  seedV: 0, catOpen: false,
 };
 let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 수]
 let artState = 'none';
@@ -45,7 +45,7 @@ function save() {
   clearTimeout(saveT);
   saveT = setTimeout(() => {
     const o = {};
-    for (const k of ['view', 'letter', 'cursor', 'scope', 'gal', 'col', 'kind', 'folder', 'pad', 'common', 'mix', 'seedV']) o[k] = A[k];
+    for (const k of ['view', 'letter', 'cursor', 'scope', 'gal', 'col', 'kind', 'folder', 'pad', 'common', 'mix', 'seedV', 'catOpen']) o[k] = A[k];
     store.kvSet('atlas', JSON.parse(JSON.stringify(o))).catch(() => {});
   }, 250);
 }
@@ -108,7 +108,7 @@ const info = (tag) => ART[IDX.get(tag)] || [tag, 0, 0];
 
 // ---------------------------------------------------------------- 아이콘 · 작은 도구
 const PATHS = {
-  plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', x: 'M6 6l12 12M18 6L6 18', ok: 'M5 12.5l5 5L19 7', down: 'M5 9l7 7 7-7',
+  plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', x: 'M6 6l12 12M18 6L6 18', ok: 'M5 12.5l5 5L19 7', down: 'M5 9l7 7 7-7', up: 'M5 15l7-7 7 7',
   find: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l4 4', shuf: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3', sliders: 'M4 8h10M18 8h2M4 16h2M10 16h10M14 6v4M6 14v4', back: 'M15 5l-7 7 7 7', undo: 'M9 5L4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3',
 };
 function icon(name, size = 22) {
@@ -222,6 +222,7 @@ function makeCat(name) {
   if (same) return same.id;
   const c = { id: uid('t'), name: t };
   CATS.push(c);
+  UI.catNew = c.id;   // 방금 만든 탭이 바로 보이게
   saveCats();
   return c.id;
 }
@@ -245,19 +246,19 @@ export function viewAtlas() {
   return { sort: viewSort, col: viewCol, note: viewNote, mix: viewMix }[A.view]();
 }
 
-// 내 탭 키판: 첫 줄이 맨 아래(고정 줄 바로 위)에 있고, 탭이 늘면 줄이 위로 쌓인다. 그래서 이미 있는 키는 자리가 안 바뀐다.
-function catPad(onPick, { cur, counts, filter = '' } = {}) {
-  const list = filter ? CATS.filter((c) => c.name.includes(filter)) : CATS;
-  if (!list.length) return null;
-  const rows = [];
-  for (let i = 0; i < list.length; i += 4) rows.unshift(list.slice(i, i + 4));
-  const pad = h('div', { class: 'at-cats' }, rows.map((r) => h('div', { class: 'at-row' }, [0, 1, 2, 3].map((i) => {
-    const c = r[i];
-    if (!c) return h('span', { class: 'at-k void' });
-    const b = btn(`at-k${cur === c.id ? ' on' : ''}`, [h('span', { class: 'cl2' }, c.name), counts ? h('small', {}, num(counts[c.id])) : null], () => onPick(c.id));
-    return hold(b, () => openOver('cat', { id: c.id }));
-  }))));
-  requestAnimationFrame(() => { pad.scrollTop = pad.scrollHeight; });
+// 내 탭: 평소에는 한 줄이라 옆으로 밀어 본다(그림이 크게 남는다). 화살표를 누르면 전부 펼쳐지고, 다시 누르면 접힌다.
+// 작가가 바뀌어 화면을 다시 그려도 밀어 둔 자리는 그대로다.
+function catPad(onPick, opt = {}) {
+  if (!CATS.length) return null;
+  const { cur, counts } = opt;
+  const open = Boolean(A.catOpen);
+  const keys = CATS.map((c) => hold(btn(`at-k${cur === c.id ? ' on' : ''}`, [h('span', {}, c.name), counts ? h('small', {}, num(counts[c.id])) : null], () => onPick(c.id)), () => openOver('cat', { id: c.id })));
+  const list = h('div', { class: 'at-cl', onscroll: (e) => { if (open) UI.catY = e.target.scrollTop; else UI.catX = e.target.scrollLeft; } }, keys);
+  const pad = h('div', { class: `at-cats${open ? ' open' : ''}` }, list,
+    CATS.length > 2 ? btn('at-fb', [icon(open ? 'down' : 'up', 18), h('small', {}, open ? '접기' : `${CATS.length}개`)], () => { A.catOpen = !open; save(); pad.replaceWith(catPad(onPick, opt)); }, { 'aria-label': open ? '내 탭 접기' : '내 탭 모두 펼치기', 'aria-expanded': open }) : null);
+  requestAnimationFrame(() => {
+    if (UI.catNew) { const k = keys[CATS.findIndex((c) => c.id === UI.catNew)]; UI.catNew = ''; k?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else if (open) list.scrollTop = UI.catY || 0; else list.scrollLeft = UI.catX || 0;
+  });
   return pad;
 }
 

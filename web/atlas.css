@@ -12,6 +12,7 @@ html[data-app=atlas] body { height: var(--vvh, 100dvh); padding-bottom: env(safe
 html[data-app=atlas] .appbar { flex: none; height: 56px; padding: 0 4px; gap: 0; }
 html[data-app=atlas] .appbar-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 700; white-space: nowrap; padding-left: 4px; }
 html[data-app=atlas] .icon-btn { width: 44px; height: 44px; flex: none; color: var(--sub); border-radius: 6px; }
+html[data-app=atlas], html[data-app=atlas] body { overscroll-behavior: none; }
 html[data-app=atlas] #main { flex: 1; min-height: 0; width: 100%; max-width: 620px; padding: 0; margin: 0 auto; }
 html[data-app=atlas] #status { display: none; }
 html[data-app=atlas] :focus-visible { outline-color: var(--go); }
@@ -56,9 +57,14 @@ html[data-app=atlas] :focus-visible { outline-color: var(--go); }
 .at-k:disabled, .at-go:disabled, .at-sq:disabled { opacity: .45; }
 .at-row.six .at-k { padding: 0; justify-content: center; }
 .at-row.five .at-k { padding: 4px 8px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; }
-.at-cats { display: flex; flex-direction: column; gap: 4px; max-height: 158px; overflow-y: auto; scrollbar-width: none; scroll-snap-type: y proximity; }
-.at-cats .at-row { scroll-snap-align: end; flex: none; }
-.at-cats .at-k { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; }
+.at-cats { display: flex; gap: 4px; align-items: flex-end; }
+.at-cl { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.at-cl::-webkit-scrollbar { display: none; }
+.at-cl .at-k { flex: none; max-width: 190px; padding: 4px 14px; white-space: nowrap; }
+.at-cl .at-k > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.at-cats.open .at-cl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden auto; max-height: 45vh; overscroll-behavior: contain; }
+.at-cats.open .at-k { max-width: none; padding: 6px 10px; white-space: normal; } .at-cats.open .at-k > span { overflow-wrap: anywhere; }
+.at-fb { width: 48px; height: 50px; flex: none; border: 0; border-radius: 6px; background: none; box-shadow: inset 0 0 0 1px var(--key2); color: var(--tx); padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; } .at-fb small { font-size: 13px; line-height: 16px; color: var(--sub); }
 .at-sq { width: 44px; height: 44px; flex: none; border: 0; border-radius: 6px; background: none; color: var(--tx); padding: 0; display: grid; place-items: center; }
 .at-sq.key { background: var(--key); } .at-sq.go { background: var(--go); color: var(--ink); }
 .at-chip { min-height: 44px; flex: none; border: 0; border-radius: 6px; background: var(--key); color: var(--tx); padding: 0 14px; font-size: 15px; font-weight: 500; white-space: nowrap; }
@@ -146,6 +152,5 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 .at-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .at-dl { display: grid; grid-template-columns: 56px 1fr; gap: 8px 12px; margin: 8px 0; } .at-dl dt { color: var(--sub); } .at-dl dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 374px) { .at-nav button { width: 46px; } .at-undo { width: 60px; padding: 0; flex-direction: column; justify-content: center; gap: 0; } .at-undo b { font-size: 13px; line-height: 16px; } .at-undo .at-s { display: none; } .at-k { padding: 4px 8px; } }
-@media (max-height: 700px) { .at-strip { height: 80px; } .at-shot { height: 76px; } .at-side { grid-template-columns: 1fr; } .at-side .at-k { min-height: 36px; font-size: 14px; } .at-slot { height: 48px; padding: 4px 12px; } .at-cats { max-height: 104px; } }
+@media (max-height: 700px) { .at-strip { height: 80px; } .at-shot { height: 76px; } .at-side { grid-template-columns: 1fr; } .at-side .at-k { min-height: 36px; font-size: 14px; } .at-slot { height: 48px; padding: 4px 12px; } }
 html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); bottom: auto; pointer-events: none; border-radius: 6px; box-shadow: none; background: var(--tx); color: var(--bg); font: 600 15px/20px var(--at); white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; }
-.at-cats .at-k:has(small) .cl2 { -webkit-line-clamp: 1; overflow-wrap: anywhere; word-break: break-all; }
