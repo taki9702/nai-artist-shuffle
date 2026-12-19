@@ -1,0 +1,1083 @@
+// 작가 도감: 위는 보는 판, 아래는 누르는 판.
+// - 분류: 작가 한 명의 예시 그림을 크게 보고 부족 · 비호 · 내 탭으로 한 번에 나눈다.
+// - 모음: 탭마다 작가 썸네일, 여러 명 골라 옮기기·조합에 넣기, 도감에서 뽑은 그림.
+// - 노트: 퀄리티·캐릭터·의상·사물·배경·동작. 상황 뽑기의 프롬프트·노트와 따로 논다.
+// - 조합: 작가 + 노트를 눌러 고르고 바로 뽑는다. 칸마다 무작위로 둘 수 있다.
+// 작가 예시 그림은 nax.moe(NovelAI Tag Experiments by Zelest, CC BY 4.0)에서 화면에 보이는 것만 불러온다.
+import * as store from './store.js';
+import { artistLine } from './shuffle.js';
+import { seedNotes, SEED_VERSION, MIX_POOL } from './atlas-seed.js';
+import {
+  SCENE_MODELS, SCENE_SIZES, SCENE_SAMPLERS, RETRY_DELAYS, AUTH_STATUSES, MAX_SEED,
+  sceneEffective, buildScenePayload, generatePayload, randomSeed, isFreeForOpus,
+} from './nai.js';
+
+let C = null;
+const h = (...a) => C.h(...a);
+
+// ---------------------------------------------------------------- 상태
+const KINDS = [['q', '퀄리티'], ['c', '캐릭터'], ['o', '의상'], ['i', '사물'], ['b', '배경'], ['a', '동작']];
+const KIND = Object.fromEntries(KINDS);
+const FIXED = [['lack', '부족'], ['hate', '비호']];
+const GALS = [[1, 'danbooru-artist-tags-2-v5', '자유 프롬프트'], [2, 'danbooru-artist-tags-v5', '고정 캐릭터'], [4, 'danbooru-artist-tags-male-2-v5', '남성']];
+const LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+const DEF_COMMON = {
+  base: '1girl, solo', neg: 'lowres, worst quality, bad quality, very displeasing, jpeg artifacts, scan artifacts, artistic error, bad anatomy, bad hands, logo, too many watermarks, blank page',
+  char: '', charNeg: 'child', model: 'nai-diffusion-5-full', effort: 'high', size: 'normal-portrait', steps: 28, scale: 5, rescale: 0.2, sampler: 'k_euler_ancestral', seed: '', wmin: 0.3, wmax: 1.2,
+};
+const newSlots = () => Object.fromEntries(KINDS.map(([k]) => [k, { mode: 'pick', ids: [], folder: '' }]));
+const A = {
+  view: 'sort', letter: 'A', cursor: {}, scope: 'new', gal: 1,
+  col: 'star', kind: 'q', folder: {}, pad: 'q', common: { ...DEF_COMMON },
+  mix: { artists: [], mode: 'mix', count: 4, randW: false, slots: newSlots() },
+  seedV: 0,
+};
+let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 수]
+let artState = 'none';
+const MARK = new Map();                    // 작가 -> { tag, c: 탭, s: 넘김, f: 즐겨찾기, memo, at }
+let CATS = [], NOTES = [], MIXES = [], D = [];
+const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false };
+const Q = { keys: [], cur: null, items: [], busy: false };
+const urls = new Map();
+
+let saveT;
+function save() {
+  clearTimeout(saveT);
+  saveT = setTimeout(() => {
+    const o = {};
+    for (const k of ['view', 'letter', 'cursor', 'scope', 'gal', 'col', 'kind', 'folder', 'pad', 'common', 'mix', 'seedV']) o[k] = A[k];
+    store.kvSet('atlas', JSON.parse(JSON.stringify(o))).catch(() => {});
+  }, 250);
+}
+const fail = (e) => C.toast(`저장하지 못했어요: ${e?.message || e}`, 'bad');
+const saveCats = () => store.kvSet('atlasCats', CATS).catch(fail);
+let noteT;
+const saveNotes = () => { clearTimeout(noteT); noteT = setTimeout(() => store.kvSet('atlasNotes', NOTES).catch(fail), 200); };
+const saveMixes = () => store.kvSet('atlasMixes', MIXES).catch(fail);
+const uid = (p) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+export function initAtlas(ctx) {
+  C = ctx;
+  const vv = window.visualViewport;
+  const fit = () => document.documentElement.style.setProperty('--vvh', `${Math.round(vv ? vv.height : window.innerHeight)}px`);
+  fit();
+  vv?.addEventListener('resize', fit);
+  window.addEventListener('resize', fit);
+}
+
+export async function loadAtlas() {
+  const [a, cats, notes, mixes, marks, gens] = await Promise.all([store.kvGet('atlas'), store.kvGet('atlasCats'), store.kvGet('atlasNotes'), store.kvGet('atlasMixes'), store.markList(), store.dgenList()]);
+  if (a && typeof a === 'object') {
+    Object.assign(A, a);
+    A.common = { ...DEF_COMMON, ...(a.common || {}) };
+    A.mix = { artists: [], mode: 'mix', count: 4, randW: false, ...(a.mix || {}), slots: { ...newSlots(), ...(a.mix?.slots || {}) } };
+  }
+  CATS = Array.isArray(cats) ? cats : [];
+  NOTES = Array.isArray(notes) ? notes : [];
+  MIXES = Array.isArray(mixes) ? mixes : [];
+  for (const m of marks) MARK.set(m.tag, m);
+  D = gens;
+  if ((A.seedV || 0) < SEED_VERSION) {
+    const have = new Set(NOTES.map((x) => x.id));
+    const old = A.seedV || 0;
+    // 처음이면 전부, 다음 버전이면 새로 생긴 것만 (사용자가 지운 기본 노트는 되살리지 않는다)
+    const gone = new Set((await store.kvGet('atlasGone')) || []);
+    NOTES.push(...seedNotes(Date.now()).filter((x) => !have.has(x.id) && !(old && gone.has(x.id))));
+    A.seedV = SEED_VERSION;
+    await store.kvSet('atlasNotes', NOTES);
+    save();
+  }
+  if (!C.native) for (const g of D) if (g.status === 'wait' || g.status === 'run') { g.status = 'stop'; store.dgenPut(g); }
+}
+
+async function loadArt() {
+  if (artState === 'ok' || artState === 'load') return;
+  artState = 'load';
+  try {
+    const j = await (await fetch('data/artists.json')).json();
+    ART = j.rows;
+    IDX = new Map(ART.map((r, i) => [r[0], i]));
+    BYL = Object.fromEntries(LETTERS.map((l) => [l, []]));
+    ART.forEach((r) => BYL[letterOf(r[0])].push(r[0]));
+    artState = 'ok';
+  } catch { artState = 'fail'; }
+  if (C.app() === 'atlas') C.renderView();
+}
+const letterOf = (tag) => { const c = tag[0].toUpperCase(); return c >= 'A' && c <= 'Z' ? c : '#'; };
+const info = (tag) => ART[IDX.get(tag)] || [tag, 0, 0];
+
+// ---------------------------------------------------------------- 아이콘 · 작은 도구
+const PATHS = {
+  plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', x: 'M6 6l12 12M18 6L6 18', ok: 'M5 12.5l5 5L19 7', down: 'M5 9l7 7 7-7',
+  find: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l4 4', shuf: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3', sliders: 'M4 8h10M18 8h2M4 16h2M10 16h10M14 6v4M6 14v4', back: 'M15 5l-7 7 7 7',
+};
+function icon(name, size = 22) {
+  const t = document.createElement('template');
+  t.innerHTML = name === 'star' || name === 'star-on'
+    ? `<svg viewBox="0 0 24 24" width="${size}" height="${size}" class="at-i ${name}" aria-hidden="true"><path d="M12 3.5l2.6 5.6 6 .7-4.4 4.2 1.2 6L12 17l-5.4 3 1.2-6L3.400 9.800l6-.7z"/></svg>`
+    : `<svg viewBox="0 0 24 24" width="${size}" height="${size}" class="at-i" aria-hidden="true"><path d="${PATHS[name]}"/></svg>`;
+  return t.content.firstChild;
+}
+const btn = (cls, label, onclick, extra = {}) => h('button', { type: 'button', class: cls, onclick, ...extra }, label);
+const ro = (w) => { const c = w.charCodeAt(w.length - 1); if (!(c >= 0xac00 && c <= 0xd7a3)) return '로'; const j = (c - 0xac00) % 28; return j && j !== 8 ? '으로' : '로'; };
+const num = (n) => Number(n || 0).toLocaleString('ko-KR');
+// 길게 누르기. 길게 눌렀으면 뒤따르는 click은 막는다.
+function hold(el, fn, ms = 420) {
+  let t, x = 0, y = 0, fired = false;
+  el.addEventListener('pointerdown', (e) => { fired = false; x = e.clientX; y = e.clientY; clearTimeout(t); t = setTimeout(() => { fired = true; navigator.vibrate?.(12); fn(e); }, ms); });
+  const off = () => clearTimeout(t);
+  el.addEventListener('pointermove', (e) => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) off(); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, off);
+  el.addEventListener('click', (e) => { if (fired) { e.stopImmediatePropagation(); e.preventDefault(); fired = false; } }, true);
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+  return el;
+}
+
+// ---------------------------------------------------------------- 작가 그림
+const cdnUrl = (tag, dir) => `https://cdn.zele.st/data/NAX/Images/${dir}/${encodeURIComponent(`${tag}.webp`).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(/%/g, '%25')}`;
+const galsOf = (tag) => GALS.filter(([b]) => info(tag)[1] & b);
+function galFor(tag, want = A.gal) { const g = galsOf(tag); return g.find(([b]) => b === want) || g[0] || null; }
+function srcOf(tag, want) {
+  if (globalThis.__mock) return mockArt(tag, want || A.gal);
+  const g = galFor(tag, want);
+  return g ? cdnUrl(tag, g[1]) : '';
+}
+async function blobUrl(id) {
+  if (urls.has(id)) return urls.get(id);
+  const b = await store.imageGet(id).catch(() => null);
+  if (!b) return '';
+  const u = URL.createObjectURL(b);
+  urls.set(id, u);
+  return u;
+}
+function dropUrl(id) { const u = urls.get(id); if (u) URL.revokeObjectURL(u); urls.delete(id); }
+// 썸네일: 즐겨찾기는 폰에 저장해 둔 그림을 먼저 쓴다(오프라인에서도 보이게).
+function artImg(tag, cls = '') {
+  const img = h('img', { class: cls, alt: tag, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', draggable: 'false' });
+  const box = h('span', { class: 'at-th' }, img);
+  const net = () => { const s = srcOf(tag, 1); if (s) img.src = s; else box.classList.add('none'); };
+  img.addEventListener('error', () => box.classList.add('none'));
+  img.addEventListener('load', () => box.classList.remove('none'));
+  if (MARK.get(tag)?.f) blobUrl(`art_${tag}`).then((u) => { if (u) img.src = u; else net(); });
+  else net();
+  return box;
+}
+async function keepArt(tag) {
+  if (globalThis.__mock) return;
+  const g = galFor(tag, 1);
+  if (!g) return;
+  try {
+    const r = await C.http({ url: cdnUrl(tag, g[1]), responseType: 'bytes', timeout: 30000 });
+    const d = r.data;
+    if (r.status !== 200 || !(d instanceof Uint8Array) || d.length < 100 || String.fromCharCode(...d.subarray(8, 12)) !== 'WEBP') return;
+    if (MARK.get(tag)?.f) await store.imagePut(`art_${tag}`, new Blob([d], { type: 'image/webp' }));
+  } catch { /* 다음에 온라인일 때 주소로 보여 준다 */ }
+}
+// 브라우저 미리보기(?mock)용 가짜 그림
+const mockCache = new Map();
+function mockArt(tag, gal) {
+  const k = `${tag}|${gal}`;
+  if (mockCache.has(k)) return mockCache.get(k);
+  let n = gal * 7; for (const c of tag) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  const hue = n % 360, s = 12 + (n >> 4) % 30;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 832 1216"><rect width="832" height="1216" fill="hsl(${hue} ${s}% 64%)"/><path d="M${470 + n % 90} 0h400v1216H${400 + n % 60}z" fill="hsl(${hue} ${s}% 55%)"/><path d="M250 330C230 150 340 90 440 96c130 8 190 110 178 250-8 110 30 210 70 330 30 100 10 240-20 330H180c-50-130-30-260 20-380 36-90 60-190 50-296z" fill="hsl(${(hue + 160) % 360} 18% ${18 + n % 45}%)"/><path d="M60 1216c10-210 70-330 210-380l110-40h110l110 44c130 50 170 190 180 376z" fill="hsl(${(hue + 40) % 360} 24% 82%)"/><path d="M366 640h140v150l-72 104-68-104z" fill="#cfae9c"/><path d="M306 360c0-110 60-170 130-170s130 60 130 180c0 130-50 250-128 296-84-46-132-166-132-306z" fill="#e8d0c0"/><path d="M296 440c-12-160 40-280 150-280 96 0 150 90 138 270-30-60-50-110-56-160-30 60-130 90-168 84-30 20-50 46-64 86z" fill="hsl(${(hue + 160) % 360} 18% ${18 + n % 45}%)"/></svg>`;
+  const u = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  mockCache.set(k, u);
+  return u;
+}
+
+// ---------------------------------------------------------------- 탭(분류)
+const catName = (c) => (c === 'lack' ? '부족' : c === 'hate' ? '비호' : c === 'star' ? '즐겨찾기' : c === 'skip' ? '넘김' : CATS.find((x) => x.id === c)?.name || '');
+const inCol = {
+  star: (m) => m.f, skip: (m) => m.s && !m.c,
+};
+function tagsIn(c) {
+  const ok = inCol[c] || ((m) => m.c === c);
+  return [...MARK.values()].filter(ok).sort((a, b) => (c === 'star' ? (b.fa || 0) - (a.fa || 0) : (b.at || 0) - (a.at || 0))).map((m) => m.tag);
+}
+function countAll() {
+  const n = { star: 0, skip: 0 };
+  for (const m of MARK.values()) { if (m.f) n.star++; if (m.c) n[m.c] = (n[m.c] || 0) + 1; else if (m.s) n.skip++; }
+  return n;
+}
+function putMark(tag, patch) {
+  const m = { tag, ...(MARK.get(tag) || {}), ...patch, at: Date.now() };
+  for (const k of Object.keys(m)) if (m[k] === null || m[k] === undefined || m[k] === '' || m[k] === false) delete m[k];
+  if (!m.c && !m.s && !m.f && !m.memo) { MARK.delete(tag); store.markDelete(tag).catch(fail); } else { MARK.set(tag, m); store.markPut(m).catch(fail); }
+}
+function restoreMark(tag, before) {
+  if (before) { MARK.set(tag, before); store.markPut(before).catch(fail); } else { MARK.delete(tag); store.markDelete(tag).catch(fail); }
+}
+function toggleStar(tag) {
+  const on = !MARK.get(tag)?.f;
+  putMark(tag, { f: on ? 1 : null, fa: on ? Date.now() : null });
+  if (on) keepArt(tag); else { store.imageDelete(`art_${tag}`).catch(() => {}); dropUrl(`art_${tag}`); }
+  return on;
+}
+// 이름으로 탭을 만든다. 같은 이름이 있으면 그 탭을 돌려준다.
+function makeCat(name) {
+  const t = String(name || '').trim().slice(0, 24);
+  if (!t) return null;
+  const same = [...FIXED.map(([id, n]) => ({ id, name: n })), ...CATS].find((x) => x.name === t);
+  if (same) return same.id;
+  const c = { id: uid('t'), name: t };
+  CATS.push(c);
+  saveCats();
+  return c.id;
+}
+
+// ---------------------------------------------------------------- 위쪽 메뉴
+const VIEWS = [['sort', '분류'], ['col', '모음'], ['note', '노트'], ['mix', '조합']];
+export function atlasNav() {
+  const n = A.mix.artists.length + KINDS.filter(([k]) => slotOn(k)).length;
+  return h('nav', { class: 'at-nav', 'aria-label': '작가 도감 화면' }, VIEWS.map(([id, label]) => h('button', { type: 'button', class: A.view === id ? 'on' : '', 'aria-current': A.view === id ? 'page' : null,
+    onclick: () => go(id) }, label, id === 'mix' && n ? h('b', {}, n) : null)));
+}
+function go(view) { A.view = view; UI.sel = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
+function redraw() { C.renderBar(); C.renderView(); }
+
+export function viewAtlas() {
+  loadArt();
+  if (artState !== 'ok') {
+    return h('div', { class: 'at' }, h('div', { class: 'at-msg' }, artState === 'fail' ? h('b', {}, '작가 목록을 읽지 못했어요') : h('b', {}, '작가 목록을 여는 중이에요'),
+      artState === 'fail' ? btn('at-k sys', '다시 열기', () => { artState = 'none'; C.renderView(); }) : null));
+  }
+  return { sort: viewSort, col: viewCol, note: viewNote, mix: viewMix }[A.view]();
+}
+
+// 내 탭 키판: 첫 줄이 맨 아래(고정 줄 바로 위)에 있고, 탭이 늘면 줄이 위로 쌓인다. 그래서 이미 있는 키는 자리가 안 바뀐다.
+function catPad(onPick, { cur, counts, filter = '' } = {}) {
+  const list = filter ? CATS.filter((c) => c.name.includes(filter)) : CATS;
+  if (!list.length) return null;
+  const rows = [];
+  for (let i = 0; i < list.length; i += 4) rows.unshift(list.slice(i, i + 4));
+  const pad = h('div', { class: 'at-cats' }, rows.map((r) => h('div', { class: 'at-row' }, [0, 1, 2, 3].map((i) => {
+    const c = r[i];
+    if (!c) return h('span', { class: 'at-k void' });
+    const b = btn(`at-k${cur === c.id ? ' on' : ''}`, [h('span', { class: 'cl2' }, c.name), counts ? h('small', {}, num(counts[c.id])) : null], () => onPick(c.id));
+    return hold(b, () => openOver('cat', { id: c.id }));
+  }))));
+  requestAnimationFrame(() => { pad.scrollTop = pad.scrollHeight; });
+  return pad;
+}
+
+// ================================================================ 분류
+const isNew = (tag) => { const m = MARK.get(tag); return !m || (!m.c && !m.s); };
+const inScope = (tag) => (A.scope === 'all' ? true : A.scope === 'skip' ? Boolean(MARK.get(tag)?.s && !MARK.get(tag)?.c) : isNew(tag));
+function nextFrom(i, d = 1) {
+  const l = BYL[A.letter];
+  for (let k = i; k >= 0 && k < l.length; k += d) if (inScope(l[k])) return l[k];
+  return null;
+}
+function curTag() {
+  const l = BYL[A.letter] || [];
+  if (UI.cur && letterOf(UI.cur) === A.letter && IDX.has(UI.cur)) return UI.cur;
+  const i = Math.max(0, l.indexOf(A.cursor[A.letter]));
+  UI.cur = nextFrom(i) || nextFrom(0);
+  return UI.cur;
+}
+function setCur(tag) { UI.cur = tag; if (tag) A.cursor[A.letter] = tag; UI.shown = false; save(); }
+function advance(from) {
+  const l = BYL[A.letter];
+  const i = l.indexOf(from);
+  setCur(nextFrom(i + 1) || (A.scope === 'all' ? null : nextFrom(0)));
+}
+function classify(c) {
+  const tag = UI.cur;
+  if (!tag) return;
+  if (!UI.shown) { C.toast('그림이 뜬 다음에 눌러 주세요'); return; }
+  pushUndo(tag, catName(c));
+  putMark(tag, { c, s: null });
+  advance(tag);
+  drawSort();
+}
+function skip() {
+  const tag = UI.cur;
+  if (!tag) return;
+  if (!MARK.get(tag)?.c) { pushUndo(tag, '넘김'); putMark(tag, { s: 1 }); } else pushUndo(tag, '넘김');
+  advance(tag);
+  drawSort();
+}
+function pushUndo(tag, label) { const b = MARK.get(tag); UI.undo.push({ tag, label, before: b ? { ...b } : null }); if (UI.undo.length > 50) UI.undo.shift(); }
+function undo() {
+  const u = UI.undo.pop();
+  if (!u) return;
+  restoreMark(u.tag, u.before);
+  A.letter = letterOf(u.tag);
+  setCur(u.tag);
+  UI.make = false;
+  drawSort();
+}
+let sortEl = null;
+function viewSort() {
+  sortEl = h('div', { class: 'at at-sort' });
+  drawSort();
+  return sortEl;
+}
+function drawSort() {
+  if (!sortEl) return;
+  const tag = curTag();
+  sortEl.innerHTML = '';
+  if (!tag) { sortEl.append(doneCard(), board(null)); return; }
+  sortEl.append(stage(tag), UI.make ? makePanel() : board(tag));
+  // 다음 그림 미리 받기
+  const l = BYL[A.letter];
+  let n = 0;
+  if (!globalThis.__mock) for (let i = l.indexOf(tag) + 1; i < l.length && n < 5; i++) if (inScope(l[i])) { const s = srcOf(l[i]); if (s) { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.src = s; } n++; }
+}
+function doneCard() {
+  const left = LETTERS.filter((l) => BYL[l].some(inScope));
+  const nx = left.find((l) => LETTERS.indexOf(l) > LETTERS.indexOf(A.letter)) || left[0];
+  return h('div', { class: 'at-msg' }, h('b', {}, A.scope === 'skip' ? `${A.letter}에 넘긴 작가가 없어요` : `${A.letter} 작가를 다 봤어요`),
+    nx ? btn('at-k go', `${nx}로 넘어가기`, () => { A.letter = nx; UI.cur = null; save(); drawSort(); }) : h('span', { class: 'at-s' }, '남은 작가가 없어요'),
+    A.scope !== 'new' ? btn('at-k sys', '안 본 작가 보기', () => { A.scope = 'new'; UI.cur = null; save(); drawSort(); }) : null);
+}
+function stage(tag) {
+  const gs = galsOf(tag);
+  const g = galFor(tag);
+  const img = h('img', { class: 'at-big', alt: `${tag} 예시 그림`, referrerpolicy: 'no-referrer', draggable: 'false' });
+  const box = h('div', { class: 'at-stage' }, img);
+  const set = () => { UI.shown = false; box.classList.remove('bad'); box.querySelector('.at-err')?.remove(); img.src = srcOf(tag); };
+  if (!g) {
+    UI.shown = true;
+    box.append(h('div', { class: 'at-err' }, h('b', {}, '이 작가는 예시 그림이 없어요'), btn('at-k sys', '내 설정으로 한 장 뽑기', () => drawOne(tag))));
+    return box;
+  }
+  img.addEventListener('load', () => { if (UI.cur === tag) UI.shown = true; box.classList.add('ok'); });
+  img.addEventListener('error', () => {
+    if (box.querySelector('.at-err')) return;
+    box.classList.add('bad');
+    box.append(h('div', { class: 'at-err' }, h('b', {}, navigator.onLine === false ? '인터넷이 끊겨 있어요' : '그림을 불러오지 못했어요'), btn('at-k sys', '다시 불러오기', set)));
+  });
+  set();
+  if (gs.length > 1) box.append(h('span', { class: 'at-gal' }, gs.map(([b]) => h('i', { class: b === g[0] ? 'on' : '' })), g[2]));
+  // 누르면 다른 예시, 왼쪽으로 밀면 넘김, 오른쪽으로 밀면 이전, 꾹 누르면 확대
+  let x = 0, y = 0, t, zoom = false, moved = false;
+  box.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    x = e.clientX; y = e.clientY; moved = false; zoom = false;
+    t = setTimeout(() => { zoom = true; const r = img.getBoundingClientRect(); img.style.transformOrigin = `${x - r.left}px ${y - r.top}px`; img.classList.add('zoom'); }, 260);
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (zoom) { const r = box.getBoundingClientRect(); img.style.transformOrigin = `${e.clientX - r.left}px ${e.clientY - r.top}px`; return; }
+    if (Math.hypot(e.clientX - x, e.clientY - y) > 12) { moved = true; clearTimeout(t); }
+  });
+  const end = (e) => {
+    clearTimeout(t);
+    if (zoom) { img.classList.remove('zoom'); zoom = false; return; }
+    if (e.type !== 'pointerup' || e.target.closest('button')) return;
+    const dx = e.clientX - x, dy = e.clientY - y;
+    if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx < 0) skip(); else prev(); return; }
+    if (!moved && gs.length > 1) { A.gal = gs[(gs.findIndex(([b]) => b === g[0]) + 1) % gs.length][0]; save(); drawSort(); }
+  };
+  box.addEventListener('pointerup', end);
+  box.addEventListener('pointercancel', end);
+  box.addEventListener('contextmenu', (e) => e.preventDefault());
+  return box;
+}
+function prev() {
+  const l = BYL[A.letter];
+  const i = l.indexOf(UI.cur);
+  if (i > 0) { setCur(l[i - 1]); drawSort(); }
+}
+function board(tag) {
+  const left = BYL[A.letter].filter(inScope).length;
+  const m = tag && MARK.get(tag);
+  const u = UI.undo[UI.undo.length - 1];
+  const n = tag ? info(tag)[2] : 0;
+  return h('div', { class: 'at-board' },
+    h('div', { class: 'at-info' },
+      btn('at-jump', [h('span', {}, A.letter, icon('down', 14)), h('small', {}, num(left))], () => openOver('jump'), { 'aria-label': '알파벳·검색' }),
+      tag ? btn('at-name', [h('b', {}, tag), h('span', { class: 'at-s' }, `${m?.c ? `${catName(m.c)} · ` : ''}단부루 ${n ? `${num(n)}장` : '200장 미만'}`)], () => openOver('artist', { tag })) : h('span', { class: 'at-name' }),
+      tag ? btn('at-sq', icon(m?.f ? 'star-on' : 'star', 28), (e) => { const on = toggleStar(tag); e.currentTarget.replaceChildren(icon(on ? 'star-on' : 'star', 28)); e.currentTarget.setAttribute('aria-pressed', on); }, { 'aria-label': '즐겨찾기', 'aria-pressed': Boolean(m?.f) }) : null,
+      u ? btn('at-undo', [artImg(u.tag), h('span', {}, h('b', {}, '되돌리기'), h('span', { class: 'at-s el' }, u.label))], undo) : null),
+    catPad(classify, { cur: m?.c }),
+    h('div', { class: 'at-row' },
+      btn('at-k', '새 탭', () => { if (tag) { UI.make = true; UI.makeText = ''; drawSort(); } }),
+      FIXED.map(([id, label]) => btn(`at-k sys${m?.c === id ? ' on' : ''}`, label, () => classify(id))),
+      btn('at-k sys', '넘김', skip)));
+}
+// 새 탭: 그림은 그대로 두고 키판 자리에서 이름만 친다. 치는 동안 비슷한 탭이 걸러진다.
+function makePanel(done = null) {
+  const tag = UI.cur;
+  const finish = (id) => { UI.make = false; if (done) done(id); else { UI.shown = true; classify(id); } };
+  const list = h('div', { class: 'at-mk-list' });
+  const input = h('input', { type: 'text', class: 'at-in', placeholder: '탭 이름', maxlength: 24, value: UI.makeText, enterkeyhint: 'done', 'aria-label': '새 탭 이름' });
+  const goB = btn('at-k go', '만들고 넣기', () => { const id = makeCat(input.value); if (id) finish(id); else input.focus(); });
+  const draw = () => {
+    UI.makeText = input.value;
+    const q = input.value.trim();
+    const hit = CATS.filter((c) => !q || c.name.includes(q)).slice(0, 12);
+    list.replaceChildren(...hit.map((c) => btn('at-chip', c.name, () => finish(c.id), { onpointerdown: (e) => e.preventDefault() })));
+    goB.textContent = CATS.some((c) => c.name === q) ? '이 탭에 넣기' : '만들고 넣기';
+    goB.disabled = !q;
+  };
+  input.addEventListener('input', draw);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) goB.click(); });
+  draw();
+  setTimeout(() => input.focus(), 30);
+  return h('div', { class: 'at-board' },
+    h('div', { class: 'at-info' }, h('span', { class: 'at-name' }, h('b', {}, done ? `${UI.sel?.size || 0}명` : tag)), btn('at-sq', icon('x'), () => { UI.make = false; if (done) C.renderView(); else drawSort(); }, { 'aria-label': '닫기' })),
+    list, h('div', { class: 'at-mk' }, input, goB));
+}
+
+// ================================================================ 모음
+function viewCol() {
+  const n = countAll();
+  if (A.col !== 'shots' && A.col !== 'star' && A.col !== 'skip' && !FIXED.some(([x]) => x === A.col) && !CATS.some((x) => x.id === A.col)) A.col = 'star';
+  const sel = UI.sel;
+  const pick = (c) => {
+    if (sel) { if (!sel.size) return; moveSel(c); return; }
+    A.col = c; UI.limit = 60; save(); C.renderView();
+  };
+  const top = A.col === 'shots' ? shotGrid() : artGrid();
+  const done = D.filter((g) => g.status === 'done').length;
+  const bottom = UI.make
+    ? makePanel((id) => moveSel(id))
+    : h('div', { class: 'at-board' },
+      h('div', { class: 'at-info' }, sel
+        ? [h('span', { class: 'at-name' }, h('b', { class: 'k' }, `${sel.size}명 골랐어요`), h('span', { class: 'at-s' }, '아래 탭을 누르면 옮겨요')),
+          btn('at-k sys sm', '조합에 넣기', () => { addArtists([...sel]); UI.sel = null; go('mix'); }, { disabled: !sel.size }),
+          btn('at-k sm', '빼기', removeSel, { disabled: !sel.size }),
+          btn('at-sq', icon('x'), () => { UI.sel = null; C.renderView(); }, { 'aria-label': '고르기 끝' })]
+        : [h('span', { class: 'at-name' }, h('b', { class: 'k' }, A.col === 'shots' ? '뽑은 그림' : catName(A.col)), h('span', { class: 'at-s' }, A.col === 'shots' ? `${num(done)}장` : `${num(n[A.col])}명`)),
+          A.col !== 'shots' && n[A.col] ? btn('at-k sm', '고르기', () => { UI.sel = new Set(); C.renderView(); }) : null,
+          A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '무작위로 섞기', () => { addGroup(A.col, UI.addN); go('mix'); }) : null]),
+      catPad(pick, { cur: sel ? null : A.col, counts: n }),
+      h('div', { class: 'at-row five' },
+        btn(`at-k sys${!sel && A.col === 'star' ? ' on' : ''}`, [h('span', {}, '★'), h('small', {}, num(n.star))], () => pick('star'), { 'aria-label': '즐겨찾기' }),
+        FIXED.map(([id, label]) => btn(`at-k sys${!sel && A.col === id ? ' on' : ''}`, [h('span', {}, label), h('small', {}, num(n[id]))], () => pick(id))),
+        btn(`at-k sys${!sel && A.col === 'skip' ? ' on' : ''}`, [h('span', {}, '넘김'), h('small', {}, num(n.skip))], () => pick('skip')),
+        sel ? btn('at-k', '새 탭', () => { if (sel.size) { UI.make = true; UI.makeText = ''; C.renderView(); } })
+          : btn(`at-k sys${A.col === 'shots' ? ' on' : ''}`, [h('span', {}, '그림'), h('small', {}, num(done))], () => pick('shots'), { 'aria-label': '뽑은 그림' })));
+  return h('div', { class: 'at' }, top, bottom);
+}
+function moreOnScroll(box, total) {
+  box.addEventListener('scroll', () => { if (UI.limit < total && box.scrollTop + box.clientHeight > box.scrollHeight - 900) { const at = box.scrollTop; UI.limit += 60; const nb = box.classList.contains('shots') ? shotGrid() : artGrid(); box.replaceWith(nb); nb.scrollTop = at; } }, { passive: true });
+}
+function artGrid() {
+  const tags = tagsIn(A.col);
+  if (!tags.length) {
+    return h('div', { class: 'at-msg' }, h('b', {}, `${catName(A.col)}에 작가가 없어요`), btn('at-k go', '분류하러 가기', () => go('sort')));
+  }
+  const box = h('div', { class: 'at-grid' }, tags.slice(0, UI.limit).map((tag) => {
+    const m = MARK.get(tag) || {};
+    const on = UI.sel?.has(tag);
+    const b = btn(`at-cell${on ? ' on' : ''}`, [artImg(tag), m.f && A.col !== 'star' ? icon('star-on', 18) : null, h('span', { class: 'at-cap' }, tag), m.memo ? h('span', { class: 'at-s el' }, m.memo) : null], () => {
+      if (!UI.sel) { openOver('artist', { tag, list: tags }); return; }
+      if (UI.sel.has(tag)) UI.sel.delete(tag); else UI.sel.add(tag);
+      b.classList.toggle('on', UI.sel.has(tag));
+      const t = document.querySelector('.at-info b.k'); if (t) t.textContent = `${UI.sel.size}명 골랐어요`;
+      document.querySelectorAll('.at-info .sm').forEach((x) => { x.disabled = !UI.sel.size; });
+    });
+    return hold(b, () => { const at = box.scrollTop; UI.sel = UI.sel || new Set(); UI.sel.add(tag); C.renderView(); const g = document.querySelector('.at-grid'); if (g) g.scrollTop = at; });
+  }));
+  moreOnScroll(box, tags.length);
+  return box;
+}
+function moveSel(c) {
+  const list = [...(UI.sel || [])];
+  for (const tag of list) {
+    if (c === 'star') { if (!MARK.get(tag)?.f) toggleStar(tag); } else if (c === 'skip') putMark(tag, { c: null, s: 1 }); else putMark(tag, { c, s: null });
+  }
+  UI.sel = null; UI.make = false;
+  C.toast(`${list.length}명을 ${catName(c)}${ro(catName(c))} 옮겼어요`, 'ok');
+  C.renderView();
+}
+function removeSel() {
+  const list = [...UI.sel];
+  for (const tag of list) { if (A.col === 'star') { if (MARK.get(tag)?.f) toggleStar(tag); } else putMark(tag, { c: null, s: null }); }
+  UI.sel = null;
+  C.toast(`${list.length}명을 뺐어요`, 'ok');
+  C.renderView();
+}
+
+// ================================================================ 노트
+const notesOf = (k) => NOTES.filter((x) => x.kind === k);
+const foldersOf = (k) => [...new Set(notesOf(k).map((x) => x.folder).filter(Boolean))];
+const noteById = (id) => NOTES.find((x) => x.id === id);
+function viewNote() {
+  const k = A.kind;
+  const folders = foldersOf(k);
+  let f = A.folder[k] || '';
+  if (f && !folders.includes(f)) f = A.folder[k] = '';
+  const list = h('div', { class: 'at-list' });
+  const draw = () => {
+    const q = UI.q.trim().toLowerCase();
+    const items = notesOf(k).filter((x) => (q ? `${x.name} ${x.pos} ${x.folder} ${x.desc}`.toLowerCase().includes(q) : !f || x.folder === f));
+    const s = A.mix.slots[k];
+    list.replaceChildren(h('div', { class: 'at-hd' }, h('h2', {}, q ? '찾은 노트' : f || KIND[k]), h('span', { class: 'at-s' }, `${items.length}개`),
+      items.length && !q ? btn(`at-k sm${s.mode === 'rand' && s.folder === f ? ' on' : ''}`, '여기서 무작위', () => { const on = !(s.mode === 'rand' && s.folder === f); A.mix.slots[k] = { ...s, mode: on ? 'rand' : 'pick', folder: f }; save(); C.renderBar(); draw(); C.toast(on ? `${KIND[k]}: ${f || '전체'}에서 무작위로 뽑아요` : `${KIND[k]} 무작위를 껐어요`, 'ok'); }) : null),
+    ...items.map((x) => noteRow(x, draw)),
+    items.length ? '' : h('p', { class: 'at-s pad' }, q ? '맞는 노트가 없어요' : '아직 노트가 없어요'));
+  };
+  draw();
+  const search = h('input', { type: 'search', class: 'at-in sm', placeholder: `${KIND[k]} 노트 찾기`, value: UI.q, oninput: (e) => { UI.q = e.target.value; draw(); } });
+  return h('div', { class: 'at' }, list, h('div', { class: 'at-board' },
+    h('div', { class: 'at-info' }, search, btn('at-k sys sm', '새 노트', () => editNote(null, k, f))),
+    h('div', { class: 'at-fold' }, ['', ...folders].map((x) => {
+      const b = btn(`at-k${f === x ? ' on' : ''}`, h('span', { class: 'cl2' }, x || '전체'), () => { A.folder[k] = x; UI.q = ''; UI.open = null; save(); C.renderView(); });
+      return x ? hold(b, () => openOver('folder', { kind: k, name: x })) : b;
+    })),
+    h('div', { class: 'at-row six' }, KINDS.map(([id, label]) => btn(`at-k sys${k === id ? ' on' : ''}`, label, () => { A.kind = id; UI.q = ''; UI.open = null; save(); C.renderView(); })))));
+}
+function noteRow(x, draw) {
+  const s = A.mix.slots[x.kind];
+  const on = s.mode === 'pick' && s.ids.includes(x.id);
+  const open = UI.open === x.id;
+  return h('div', { class: `at-note${open ? ' open' : ''}` },
+    h('div', { class: 'at-nh' },
+      btn('at-nt', [h('b', {}, x.name || '(제목 없음)'), on ? h('span', { class: 'at-s g' }, '조합에 넣었어요') : h('span', { class: 'at-s p el' }, x.pos)], () => { UI.open = open ? null : x.id; draw(); }, { 'aria-expanded': open }),
+      btn(`at-sq key${on ? ' go' : ''}`, icon(on ? 'ok' : 'plus'), () => { toggleNote(x); draw(); C.renderBar(); }, { 'aria-label': on ? '조합에서 빼기' : '조합에 넣기' })),
+    open ? h('div', { class: 'at-nb' },
+      h('span', { class: 'at-s' }, '넣을 것'), h('p', { class: 'at-p' }, x.pos || '비어 있어요'),
+      x.neg ? [h('span', { class: 'at-s' }, '뺄 것'), h('p', { class: 'at-p' }, x.neg)] : null,
+      x.desc ? h('p', { class: 'at-d' }, x.desc) : null,
+      x.src ? h('p', { class: 'at-s' }, `출처: ${x.src}`) : null,
+      h('div', { class: 'at-acts' }, btn('at-k', '고치기', () => editNote(x.id)),
+        btn('at-k', '복제', () => { const c = { ...x, id: uid('n'), name: `${x.name} 복사`, seed: false, created: Date.now(), updated: Date.now() }; NOTES.splice(NOTES.indexOf(x) + 1, 0, c); saveNotes(); UI.open = c.id; draw(); }),
+        x.url ? btn('at-k', '출처 열기', () => C.openExternal(x.url)) : null,
+        C.confirmBtn('지우기', '한 번 더', () => { removeNote(x); draw(); C.renderBar(); }, 'at-k ghost'))) : null);
+}
+function removeNote(x) {
+  NOTES = NOTES.filter((y) => y !== x);
+  for (const [k] of KINDS) A.mix.slots[k].ids = A.mix.slots[k].ids.filter((id) => id !== x.id);
+  if (x.seed) store.kvGet('atlasGone').then((g) => store.kvSet('atlasGone', [...(g || []), x.id])).catch(() => {});
+  saveNotes(); save();
+}
+function toggleNote(x) {
+  const s = A.mix.slots[x.kind];
+  if (s.mode !== 'pick') { s.mode = 'pick'; s.ids = [x.id]; } else s.ids = s.ids.includes(x.id) ? s.ids.filter((i) => i !== x.id) : [...s.ids, x.id];
+  save();
+}
+function editNote(id, kind, folder = '', preset = {}) {
+  let x = id && noteById(id);
+  const fresh = !x;
+  if (!x) x = { id: uid('n'), kind, folder, name: '', pos: '', neg: '', desc: '', src: '', url: '', created: Date.now(), updated: Date.now(), ...preset };
+  openOver('note', { x, fresh });
+}
+
+// ================================================================ 조합
+const slotOn = (k) => { const s = A.mix.slots[k]; return s.mode === 'rand' || s.mode === 'mix' || s.ids.length > 0; };
+const poolOf = (k, f) => notesOf(k).filter((x) => !f || x.folder === f);
+function addArtists(tags) {
+  for (const t of tags) if (!A.mix.artists.some((a) => a.name === t)) A.mix.artists.push({ name: t, w: 1 });
+  save();
+}
+function addGroup(from, n) { A.mix.artists = A.mix.artists.filter((a) => a.from !== from); A.mix.artists.push({ from, n }); save(); }
+function totalImages() {
+  const m = A.mix;
+  if (m.mode === 'mix') return m.count;
+  const n = m.artists.reduce((s, a) => s + (a.name ? 1 : Math.min(a.n, tagsIn(a.from).length)), 0);
+  return n * m.count;
+}
+function viewMix() {
+  const root = h('div', { class: 'at at-mix' });
+  drawMix(root);
+  return root;
+}
+function drawMix(root = document.querySelector('.at-mix')) {
+  if (!root) return;
+  const keep = root.querySelector('.at-pad')?.scrollTop || 0;
+  root.replaceChildren(strip(), slotGrid(), whoRow(), runRow(), padArea());
+  const p = root.querySelector('.at-pad');
+  if (p) p.scrollTop = keep;
+}
+const refreshMix = () => { save(); C.renderBar(); drawMix(); };
+
+function strip() {
+  const list = D.slice(0, 40);
+  const sel = D.find((g) => g.id === UI.shot) || list.find((g) => g.status === 'done');
+  if (!list.length) {
+    return h('div', { class: 'at-strip empty' }, h('b', {}, '작가와 노트를 고르고 뽑아요'), h('span', { class: 'at-s' }, '칸을 누르면 아래에서 고를 수 있어요'));
+  }
+  return h('div', { class: 'at-strip' },
+    h('div', { class: 'at-shots' }, list.map((g) => shotCell(g, sel))),
+    h('div', { class: 'at-side' }, btn('at-k', '이 조합 다시', () => again(sel), { disabled: !sel || sel.status !== 'done' }), btn('at-k', '퀄리티 킵', () => keepQ(sel), { disabled: !sel?.recipe?.notes?.q?.length })));
+}
+function shotCell(g, sel) {
+  const b = btn(`at-shot s-${g.status}${sel === g ? ' on' : ''}`, g.status === 'done' ? thumbImg(g) : h('span', { class: 'at-s' }, { wait: '대기', run: '뽑는 중', fail: '실패', stop: '멈춤' }[g.status]), () => {
+    if (g.status === 'done') { openOver('shot', { id: g.id }); UI.shot = g.id; } else if (g.status === 'fail' || g.status === 'stop') { C.toast(g.error || '멈춘 그림이에요. 다시 뽑을게요'); retry(g); }
+  }, { style: `aspect-ratio:${g.width}/${g.height}`, 'aria-label': '뽑은 그림' });
+  b.dataset.id = g.id;
+  return b;
+}
+function thumbImg(g) {
+  const img = h('img', { alt: '', loading: 'lazy', draggable: 'false' });
+  blobUrl(`dt_${g.id}`).then((u) => u || blobUrl(g.imgId)).then((u) => { if (u) img.src = u; });
+  return img;
+}
+function slotText(k) {
+  const s = A.mix.slots[k];
+  const last = UI.last[k];
+  if (s.mode === 'rand') return [`무작위 ${poolOf(k, s.folder).length}개 중`, last || s.folder || '뽑을 때 골라요', 'r'];
+  if (s.mode === 'mix') return ['태그 섞기', last || '뽑을 때 섞어요', 'r'];
+  const ns = s.ids.map(noteById).filter(Boolean);
+  if (!ns.length) return ['', '안 씀', 'n'];
+  return ['', ns.map((x) => x.name).join(', '), ''];
+}
+function slotGrid() {
+  return h('div', { class: 'at-slots' }, KINDS.map(([k, label]) => {
+    const [sub, val, cls] = slotText(k);
+    return btn(`at-slot ${cls}${A.pad === k ? ' on' : ''}`, [h('span', { class: 'at-s' }, label, sub ? h('em', {}, sub) : null), h('b', { class: 'el' }, val)], () => { A.pad = k; UI.artSel = null; save(); drawMix(); });
+  }));
+}
+function whoRow() {
+  const m = A.mix;
+  const seg = (id, label) => btn(`at-seg${m.mode === id ? ' on' : ''}`, label, () => { m.mode = id; UI.confirm = 0; if (id === 'solo' && m.count > 1) m.count = 1; refreshMix(); });
+  return h('div', { class: 'at-who' },
+    h('div', { class: 'at-segs' }, seg('mix', '섞어서'), seg('solo', '한 명씩')),
+    h('div', { class: 'at-arts' }, m.artists.map((a, i) => btn(`at-art${A.pad === 'art' && UI.artSel === i ? ' on' : ''}`, a.name
+      ? [artImg(a.name), h('span', {}, h('b', { class: 'el' }, a.name), h('span', { class: 'at-s g' }, m.randW ? '무작위' : a.w.toFixed(1)))]
+      : h('span', { class: 'grp' }, h('b', { class: 'el' }, catName(a.from) || '없는 탭'), h('span', { class: 'at-s g' }, `무작위 ${a.n}명`)), () => { A.pad = 'art'; UI.artSel = i; save(); drawMix(); }))),
+    btn(`at-art add${A.pad === 'add' ? ' on' : ''}`, [icon('plus', 20), m.artists.length ? null : h('b', {}, '작가')], () => { A.pad = 'add'; UI.q = ''; save(); drawMix(); }, { 'aria-label': '작가 더하기' }));
+}
+const params = () => { const c = A.common; return { model: c.model, effort: c.effort, size: c.size, width: 832, height: 1216, steps: c.steps, scale: c.scale, rescale: c.rescale, sampler: c.sampler, noise: 'karras', quality: 'none', ucPreset: 'none', posMode: 'ai' }; };
+function runRow() {
+  const m = A.mix;
+  const total = totalImages();
+  const e = sceneEffective(params());
+  const free = isFreeForOpus(e);
+  const sub = C.sub();
+  const busy = D.filter((g) => g.status === 'wait' || g.status === 'run').length;
+  const ask = UI.confirm === total && total > 0;
+  const step = (d) => { m.count = Math.max(1, m.count + d); UI.confirm = 0; refreshMix(); };
+  const note = !free ? 'Anlas가 들어요' : sub?.usage ? `무료 ${sub.usage.percent}% 남음` : '';
+  return h('div', { class: 'at-run' },
+    h('div', { class: 'at-cnt' }, btn('at-sq', icon('minus'), () => step(-1), { 'aria-label': '덜', disabled: m.count <= 1 }),
+      h('input', { type: 'number', inputmode: 'numeric', min: 1, value: m.count, 'aria-label': m.mode === 'solo' ? '작가마다 장수' : '장수', onfocus: (ev) => ev.target.select(), onchange: (ev) => { m.count = Math.max(1, Math.round(Number(ev.target.value)) || 1); UI.confirm = 0; refreshMix(); } }),
+      btn('at-sq', icon('plus'), () => step(1), { 'aria-label': '더' })),
+    btn(`at-go${ask ? ' ask' : ''}`, [h('b', {}, ask ? `${num(total)}장, 한 번 더 누르기` : `${num(total)}장 뽑기`), h('span', {}, [busy ? `대기 ${busy}` : '', note].filter(Boolean).join(' · '))], () => run(), { disabled: !total }),
+    busy ? btn('at-sq key', icon('x'), () => stopAll(), { 'aria-label': '대기 중인 그림 빼기' }) : btn('at-sq key', icon('sliders'), () => openOver('common'), { 'aria-label': '공통 프롬프트와 설정' }));
+}
+function padArea() {
+  if (A.pad === 'add') return padAdd();
+  if (A.pad === 'art') return padArt();
+  const k = KIND[A.pad] ? A.pad : 'q';
+  const s = A.mix.slots[k];
+  const folders = foldersOf(k);
+  const items = poolOf(k, s.folder);
+  const sort = [...items].sort((a, b) => s.ids.includes(b.id) - s.ids.includes(a.id));
+  const setMode = (mode) => {
+    // 붙잡기: 무작위를 끄면 방금 뽑힌 노트가 그대로 남는다
+    if (s.mode === mode) { const held = (UI.lastIds?.[k] || []).filter(noteById); s.mode = 'pick'; if (held.length) { s.ids = held; C.toast(`${noteById(held[0]).name} 노트를 붙잡았어요`, 'ok'); } } else s.mode = mode;
+    refreshMix();
+  };
+  return h('div', { class: 'at-board grow' },
+    h('div', { class: 'at-fold one' }, ['', ...folders].map((f) => btn(`at-chip${s.folder === f ? ' on' : ''}`, f || '전체', () => { s.folder = f; UI.last[k] = ''; refreshMix(); }))),
+    h('div', { class: 'at-pad' },
+      btn(`at-k sys${s.mode === 'rand' ? ' on' : ''}`, [icon('shuf', 18), '무작위'], () => setMode('rand')),
+      k === 'q' ? btn(`at-k sys${s.mode === 'mix' ? ' on' : ''}`, [icon('shuf', 18), '태그 섞기'], () => setMode('mix')) : null,
+      btn(`at-k sys${!slotOn(k) ? ' on' : ''}`, '안 씀', () => { s.mode = 'pick'; s.ids = []; refreshMix(); }),
+      sort.map((x) => { const on = s.mode === 'pick' && s.ids.includes(x.id); return hold(btn(`at-k${on ? ' on' : ''}`, h('span', { class: 'cl2' }, x.name || '(제목 없음)'), () => { toggleNote(x); refreshMix(); }), () => editNote(x.id)); }),
+      btn('at-k dash', '새 노트', () => editNote(null, k, s.folder))));
+}
+function padArt() {
+  const m = A.mix;
+  const a = m.artists[UI.artSel];
+  if (!a) { A.pad = 'add'; return padAdd(); }
+  const drop = () => { m.artists.splice(UI.artSel, 1); UI.artSel = null; A.pad = 'add'; refreshMix(); };
+  const val = a.name ? a.w : a.n;
+  const step = (d) => { if (a.name) a.w = Math.round(Math.min(3, Math.max(0.1, a.w + d / 10)) * 10) / 10; else a.n = Math.max(1, Math.min(20, a.n + d)); m.randW = a.name ? false : m.randW; refreshMix(); };
+  return h('div', { class: 'at-board grow' },
+    h('div', { class: 'at-info' }, h('span', { class: 'at-name' }, h('b', {}, a.name || catName(a.from)), h('span', { class: 'at-s' }, a.name ? '가중치' : '여기서 무작위로 고를 인원')), btn('at-k sm', '빼기', drop)),
+    h('div', { class: 'at-wt' }, btn('at-k sys', icon('minus'), () => step(-1), { 'aria-label': '낮추기' }), h('b', {}, a.name ? val.toFixed(1) : `${val}명`), btn('at-k sys', icon('plus'), () => step(1), { 'aria-label': '높이기' })),
+    h('div', { class: 'at-row two' },
+      btn(`at-k${m.randW ? ' on' : ''}`, `가중치 전부 무작위 (${A.common.wmin}~${A.common.wmax})`, () => { m.randW = !m.randW; refreshMix(); }),
+      a.name ? btn('at-k', '작가 자세히', () => openOver('artist', { tag: a.name })) : btn('at-k', '작가 전부 비우기', () => { m.artists = []; A.pad = 'add'; refreshMix(); })));
+}
+function padAdd() {
+  const n = countAll();
+  const res = h('div', { class: 'at-pad' });
+  const draw = () => {
+    const q = UI.q.trim().toLowerCase().replace(/^artist:/, '').replace(/_/g, ' ');
+    if (q) {
+      const hit = searchArt(q, 24);
+      res.replaceChildren(...(hit.length ? hit.map((t) => btn('at-k', h('span', { class: 'cl2 lat' }, t), () => { addArtists([t]); UI.q = ''; refreshMix(); })) : [h('p', { class: 'at-s pad' }, '찾는 작가가 없어요')]));
+      return;
+    }
+    const src = [['star', n.star], ...CATS.map((c) => [c.id, n[c.id]]), ['lack', n.lack]].filter(([, c]) => c);
+    res.replaceChildren(
+      ...src.map(([id, c]) => btn('at-k', [h('span', { class: 'cl2' }, id === 'star' ? '★ 즐겨찾기' : catName(id)), h('small', {}, `${num(c)}명`)], () => { addGroup(id, UI.addN); A.pad = 'art'; UI.artSel = A.mix.artists.length - 1; refreshMix(); })),
+      ...MIXES.map((x) => hold(btn('at-k dash', [h('span', { class: 'cl2' }, x.name), h('small', {}, `${x.artists.length}명`)], () => { A.mix.artists = JSON.parse(JSON.stringify(x.artists)); A.mix.mode = 'mix'; A.mix.randW = false; refreshMix(); C.toast('저장한 작가 조합을 불러왔어요', 'ok'); }), () => openOver('mixname', { id: x.id }))),
+      ...(src.length || MIXES.length ? [] : [h('p', { class: 'at-s pad' }, '아직 분류한 작가가 없어요. 이름으로 찾거나 분류부터 해 주세요.')]));
+  };
+  draw();
+  return h('div', { class: 'at-board grow' },
+    h('div', { class: 'at-info' }, h('input', { type: 'search', class: 'at-in sm', placeholder: '작가 이름으로 찾기', value: UI.q, autocapitalize: 'off', oninput: (e) => { UI.q = e.target.value; draw(); } }), btn('at-k sm', '모음에서 고르기', () => { go('col'); UI.sel = new Set(); C.renderView(); })),
+    res);
+}
+function searchArt(q, max) {
+  const a = [], b = [];
+  for (const r of ART) { const t = r[0].toLowerCase(); if (t.startsWith(q)) a.push(r[0]); else if (t.includes(q)) b.push(r[0]); if (a.length >= max) break; }
+  return [...a, ...b].slice(0, max);
+}
+
+// ---------------------------------------------------------------- 뽑기
+const any = (l) => l[Math.floor(Math.random() * l.length)];
+function sample(list, n) { const l = [...list]; for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; } return l.slice(0, n); }
+const randW = () => { const { wmin, wmax } = A.common; const lo = Math.min(wmin, wmax), hi = Math.max(wmin, wmax); return Math.max(0.1, Math.round((lo + Math.random() * (hi - lo)) * 10) / 10); };
+function rollArtists(list) {
+  const out = [];
+  for (const a of list) if (a.name && !out.some((x) => x.name === a.name)) out.push({ name: a.name, w: A.mix.randW ? randW() : a.w });
+  for (const a of list) if (a.from) for (const t of sample(tagsIn(a.from).filter((x) => !out.some((y) => y.name === x)), a.n)) out.push({ name: t, w: randW() });
+  return out;
+}
+function rollNotes() {
+  const out = {};
+  UI.lastIds = {};
+  for (const [k] of KINDS) {
+    const s = A.mix.slots[k];
+    let l = [];
+    if (s.mode === 'rand') { const p = poolOf(k, s.folder); if (p.length) l = [any(p)]; } else if (s.mode === 'mix') {
+      const tags = MIX_POOL.flatMap(([lo, hi, pool]) => sample([...new Set(sample(pool, pool.length))], lo + Math.floor(Math.random() * (hi - lo + 1))));
+      l = [{ id: '', name: tags.slice(0, 3).join(', '), pos: tags.join(', '), neg: '' }];
+    } else l = s.ids.map(noteById).filter(Boolean);
+    if (l.length) out[k] = l.map(({ id, name, pos, neg }) => ({ id, name, pos, neg }));
+    if (s.mode !== 'pick') { UI.last[k] = l[0]?.name || ''; UI.lastIds[k] = l.map((x) => x.id); }
+  }
+  return out;
+}
+const joinTags = (...p) => p.map((x) => String(x || '').trim().replace(/^[,\s]+|[,\s]+$/g, '')).filter(Boolean).join(', ');
+// 베이스 = 작가 + 퀄리티 + 공통 베이스. 캐릭터 칸 = 공통 외형 + 캐릭터·의상·사물·동작·배경.
+function compose(recipe) {
+  const c = A.common, n = recipe.notes || {};
+  const all = (k, f) => joinTags(...(n[k] || []).map((x) => x[f]));
+  const names = recipe.artists.map((a) => a.name);
+  const art = names.length ? artistLine(names, recipe.artists.map((a) => a.w)) : '';
+  let char = joinTags(c.char, all('c', 'pos'), all('o', 'pos'), all('i', 'pos'), all('a', 'pos'), all('b', 'pos'));
+  if (char && !/^(girl|boy|other|1girl|1boy)\b/.test(char)) char = `${/\b1boy\b/.test(c.base) && !/\b1girl\b/.test(c.base) ? 'boy' : 'girl'}, ${char}`;
+  return {
+    ...params(), prompt: joinTags(art, all('q', 'pos'), c.base), negative: joinTags(c.neg, all('q', 'neg')),
+    chars: char ? [{ prompt: char, uc: joinTags(c.charNeg, ...['c', 'o', 'i', 'a', 'b'].map((k) => all(k, 'neg'))), enabled: true }] : [],
+  };
+}
+async function run() {
+  const m = A.mix;
+  const total = totalImages();
+  if (!total) return;
+  if (!C.apiKey() && !globalThis.__mock) { C.toast('설정(⚙)에서 NovelAI API 키를 먼저 넣어 주세요', 'bad'); return; }
+  for (const a of m.artists) if (a.from && !tagsIn(a.from).length) { C.toast(`${catName(a.from) || '지운 탭'}에 작가가 없어요`, 'bad'); return; }
+  if ((total > 30 || !isFreeForOpus(sceneEffective(params()))) && UI.confirm !== total) { UI.confirm = total; drawMix(); return; }
+  UI.confirm = 0;
+  const recipes = [];
+  if (m.mode === 'solo') {
+    const list = rollArtists(m.artists).map((a) => ({ ...a, w: m.artists.find((x) => x.name === a.name)?.w ?? 1 }));
+    for (const a of list) for (let i = 0; i < m.count; i++) recipes.push({ mode: 'solo', artists: [a], notes: rollNotes() });
+  } else for (let i = 0; i < m.count; i++) recipes.push({ mode: 'mix', artists: rollArtists(m.artists), notes: rollNotes() });
+  await enqueue(recipes.map((r) => ({ recipe: r, params: compose(r) })));
+}
+async function again(g) { if (g) await enqueue([{ recipe: g.recipe, params: g.params, fresh: true }]); }
+async function drawOne(tag) { const r = { mode: 'solo', artists: [{ name: tag, w: 1 }], notes: rollNotes() }; await enqueue([{ recipe: r, params: compose(r) }]); }
+
+async function enqueue(list) {
+  if (!C.apiKey() && !globalThis.__mock) { C.toast('설정(⚙)에서 NovelAI API 키를 먼저 넣어 주세요', 'bad'); return; }
+  const ts = Date.now();
+  const fixed = String(A.common.seed).trim() === '' ? null : Number(A.common.seed);
+  const recs = list.map((x, i) => {
+    const e = sceneEffective(x.params);
+    return { id: `d${ts}_${i}`, no: i, created: ts, status: 'wait', error: '', imgId: null, seed: x.fresh || fixed === null || !Number.isFinite(fixed) ? randomSeed() : Math.floor(fixed) % MAX_SEED, recipe: x.recipe, params: x.params, width: e.width, height: e.height };
+  });
+  let jobs;
+  try { jobs = recs.map((g) => ({ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) })); } catch (err) { C.toast(err.message, 'bad'); return; }
+  D.unshift(...recs);
+  UI.shot = null;
+  for (const g of recs) store.dgenPut(g).catch(fail);
+  await send(recs, jobs);
+  C.toast(`${recs.length}장을 뽑기 시작했어요`, 'ok');
+  if (A.view === 'mix') { C.renderBar(); drawMix(); }
+}
+async function send(recs, jobs) {
+  if (!C.native) { Q.items.push(...recs); if (!Q.busy) local(); return; }
+  Q.keys = [...Q.keys, ...recs.map((g) => g.id)];
+  try {
+    C.askNotifications();
+    C.pending(1);
+    await C.Gen.genEnqueue({ apiKey: C.apiKey(), jobs });
+  } catch (err) {
+    for (const g of recs) { g.status = 'stop'; g.error = String(err?.message || err); store.dgenPut(g).catch(() => {}); }
+    C.toast(`예약하지 못했어요: ${err?.message || err}`, 'bad');
+  } finally { C.pending(-1); }
+  C.sync();
+}
+async function retry(g) {
+  g.status = 'wait'; g.error = '';
+  store.dgenPut(g).catch(fail);
+  await send([g], [{ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) }]);
+  drawMix();
+}
+async function stopAll() {
+  const wait = D.filter((g) => g.status === 'wait');
+  let keys = wait.map((g) => g.id);
+  if (!keys.length) { C.toast('지금 뽑는 그림만 남았어요'); return; }
+  if (C.native) {
+    try { const r = await C.Gen.genRemove({ keys }); if (Array.isArray(r?.keys)) keys = r.keys; } catch (e) { C.toast(`빼지 못했어요: ${e?.message || e}`, 'bad'); return; }
+  } else Q.items = Q.items.filter((g) => !keys.includes(g.id));
+  const set = new Set(keys);
+  for (const id of keys) store.dgenDelete(id).catch(() => {});
+  D = D.filter((g) => !set.has(g.id));
+  C.toast(`대기 중인 ${set.size}장을 뺐어요`, 'ok');
+  drawMix();
+  C.sync?.();
+}
+async function finishOne(g, blob) {
+  await store.imagePut(g.id, blob);
+  try {
+    const bmp = await createImageBitmap(blob);
+    const k = Math.min(1, 320 / bmp.width), c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close?.();
+    const t = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+    if (t) await store.imagePut(`dt_${g.id}`, t);
+  } catch { /* 썸네일이 없으면 원본을 쓴다 */ }
+  g.imgId = g.id; g.status = 'done'; g.error = '';
+}
+function changed() { if (C.app() === 'atlas' && !UI.over) { if (A.view === 'mix') { if (document.activeElement?.closest?.('.at-mix input')) return; drawMix(); } else if (A.view === 'col' && A.col === 'shots') C.renderView(); } }
+async function local() {
+  Q.busy = true;
+  while (Q.items.length) {
+    const g = Q.items.shift();
+    if (!D.includes(g)) continue;
+    g.status = 'run'; changed();
+    let stop = false;
+    for (const delay of [...RETRY_DELAYS, null]) {
+      try { const png = await generatePayload(buildScenePayload(g.params, g.seed), C.apiKey()); await finishOne(g, new Blob([png], { type: 'image/png' })); break; } catch (err) {
+        const st = err?.status;
+        if (AUTH_STATUSES.includes(st) || st === 400 || st === 402 || delay === null) { g.status = 'fail'; g.error = err.message; stop = AUTH_STATUSES.includes(st) || st === 402; break; }
+        await new Promise((r) => setTimeout(r, delay * 1000));
+      }
+    }
+    store.dgenPut(g).catch(fail);
+    if (stop) { for (const x of Q.items) { x.status = 'stop'; store.dgenPut(x).catch(() => {}); } Q.items = []; C.toast(g.error, 'bad'); }
+    changed();
+  }
+  Q.busy = false;
+  C.refreshSub();
+}
+
+// 생성 서비스(폰)가 끝낸 결과를 받는다.
+export const isAtlasKey = (k) => /^d\d+_\d+$/.test(String(k));
+export async function atlasTake(r) {
+  const g = D.find((x) => x.id === r.key);
+  if (!g) return true;
+  if (r.status === 'done') {
+    try {
+      const f = await C.Filesystem.readFile({ path: `gen/img/${r.key}.png`, directory: 'DATA' });
+      await finishOne(g, new Blob([C.fromBase64(f.data)], { type: 'image/png' }));
+    } catch (e) { g.status = 'fail'; g.error = `그림 파일을 읽지 못했어요: ${e?.message || e}`; }
+  } else { g.status = r.status === 'fail' ? 'fail' : 'stop'; g.error = r.error || ''; }
+  await store.dgenPut(g).catch(() => {});
+  changed();
+  return true;
+}
+export function atlasSync({ current, queueKeys, busy, pending }) {
+  const queued = new Set((queueKeys || []).filter(isAtlasKey));
+  let ch = false;
+  for (const g of D) {
+    if (g.status !== 'wait' && g.status !== 'run') continue;
+    const next = g.id === current ? 'run' : queued.has(g.id) ? 'wait' : !busy && !pending ? 'stop' : g.status;
+    if (next !== g.status) { g.status = next; ch = true; if (next === 'stop') store.dgenPut(g).catch(() => {}); }
+  }
+  if (ch) changed();
+}
+
+// 결과에 실제로 쓰인 조합
+const artText = (r) => r.artists.map((a) => `${a.name} ${a.w.toFixed(1)}`).join(', ');
+function keepQ(g) {
+  const q = g?.recipe?.notes?.q;
+  if (!q?.length) { C.toast('퀄리티 노트 없이 뽑은 그림이에요'); return; }
+  editNote(null, 'q', '킵', { name: q.length > 1 || !q[0].id ? `킵 ${C.when(g.created)}` : `${q[0].name} 킵`, pos: joinTags(...q.map((x) => x.pos)), neg: joinTags(...q.map((x) => x.neg)), desc: g.recipe.artists.length ? `같이 쓴 작가: ${artText(g.recipe)}` : '' });
+}
+function shotGrid() {
+  const list = D.filter((g) => g.status === 'done');
+  if (!list.length) return h('div', { class: 'at-msg' }, h('b', {}, '아직 뽑은 그림이 없어요'), btn('at-k go', '조합하러 가기', () => go('mix')));
+  const box = h('div', { class: 'at-grid shots' }, list.slice(0, UI.limit).map((g) => btn('at-cell', h('span', { class: 'at-th' }, thumbImg(g)), () => openOver('shot', { id: g.id }))));
+  moreOnScroll(box, list.length);
+  return box;
+}
+async function deleteShot(g) {
+  D = D.filter((x) => x !== g);
+  store.dgenDelete(g.id).catch(() => {});
+  for (const id of [g.id, `dt_${g.id}`]) { store.imageDelete(id).catch(() => {}); dropUrl(id); }
+}
+
+// ================================================================ 화면 위에 여는 판
+function openOver(kind, data = {}) { UI.over = { kind, ...data }; renderOver(); }
+function closeOver() { const was = UI.over; UI.over = null; renderOver(); if (was && C.app() === 'atlas') { if (A.view === 'sort') drawSort(); else if (A.view === 'mix') { C.renderBar(); drawMix(); } else { const at = document.querySelector('.at-grid, .at-list')?.scrollTop || 0; redraw(); const g = document.querySelector('.at-grid, .at-list'); if (g) g.scrollTop = at; } } }
+function renderOver() {
+  const root = document.getElementById('atlas-over');
+  root.innerHTML = '';
+  root.hidden = !UI.over;
+  document.body.classList.toggle('viewer-open', Boolean(UI.over));
+  if (!UI.over) return;
+  const o = UI.over;
+  const body = { jump: overJump, cat: overCat, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix }[o.kind](o);
+  root.append(body);
+}
+const head = (title, ...right) => h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, title), right);
+
+function overJump() {
+  const res = h('div', { class: 'at-res' });
+  const left = Object.fromEntries(LETTERS.map((l) => [l, 0]));
+  for (const r of ART) if (isNew(r[0])) left[letterOf(r[0])]++;
+  const pick = (t) => { A.letter = letterOf(t); setCur(t); closeOver(); };
+  const draw = (q) => {
+    const k = q.trim().toLowerCase().replace(/^artist:/, '').replace(/_/g, ' ');
+    if (k) { res.replaceChildren(h('div', { class: 'at-grid inl' }, searchArt(k, 30).map((t) => btn('at-cell', [artImg(t), h('span', { class: 'at-cap' }, t)], () => pick(t))))); return; }
+    res.replaceChildren(
+      h('div', { class: 'at-abc' }, LETTERS.map((l) => btn(`at-k${A.letter === l ? ' on' : ''}`, [h('b', {}, l), h('small', {}, left[l] ? num(left[l]) : '끝')], () => { A.letter = l; UI.cur = null; save(); closeOver(); }))),
+      h('span', { class: 'at-s lb' }, '볼 작가'),
+      h('div', { class: 'at-row three' }, [['new', '안 본 작가'], ['skip', '넘긴 작가'], ['all', '전부']].map(([id, t]) => btn(`at-k${A.scope === id ? ' on' : ''}`, t, () => { A.scope = id; UI.cur = null; save(); renderOver(); }))),
+      h('span', { class: 'at-s lb' }, '먼저 볼 예시'),
+      h('div', { class: 'at-row three' }, GALS.map(([b, , t]) => btn(`at-k${A.gal === b ? ' on' : ''}`, t, () => { A.gal = b; save(); renderOver(); }))),
+      h('p', { class: 'at-d' }, `모두 ${num(ART.length)}명, ${num([...MARK.values()].filter((m) => m.c).length)}명 분류했어요. 예시 그림은 nax.moe에서 불러와요.`),
+      btn('at-link', 'NovelAI Tag Experiments by Zelest, CC BY 4.0', () => C.openExternal('https://nax.moe')));
+  };
+  draw('');
+  return h('div', { class: 'at-sheet' }, head('작가 찾기'), h('input', { type: 'search', class: 'at-in', placeholder: '작가 이름', autocapitalize: 'off', oninput: (e) => draw(e.target.value) }), res);
+}
+const nameSheet = (title, value, onSave, ...more) => {
+  const input = h('input', { type: 'text', class: 'at-in', value, maxlength: 40 });
+  return h('div', { class: 'at-sheet' }, head(title), input, btn('at-k go tall', '이름 바꾸기', () => { const t = input.value.trim(); if (t) { onSave(t); closeOver(); } }), more);
+};
+function overCat({ id }) {
+  const c = CATS.find((x) => x.id === id);
+  const i = CATS.indexOf(c);
+  const n = countAll()[id] || 0;
+  const move = (d) => { CATS.splice(i, 1); CATS.splice(i + d, 0, c); saveCats(); renderOver(); };
+  return nameSheet('탭 고치기', c.name, (t) => { c.name = t; saveCats(); },
+    h('span', { class: 'at-s lb' }, `${i + 1}번째 자리`),
+    h('div', { class: 'at-row two' }, btn('at-k', '앞으로', () => move(-1), { disabled: i <= 0 }), btn('at-k', '뒤로', () => move(1), { disabled: i >= CATS.length - 1 })),
+    h('p', { class: 'at-d' }, `탭을 지우면 안에 있던 ${num(n)}명은 다시 안 본 작가가 돼요. 즐겨찾기는 그대로예요.`),
+    C.confirmBtn('탭 지우기', `${num(n)}명이 든 탭을 지워요. 한 번 더 누르기`, () => {
+      CATS = CATS.filter((x) => x !== c); saveCats();
+      for (const m of [...MARK.values()]) if (m.c === id) putMark(m.tag, { c: null });
+      A.mix.artists = A.mix.artists.filter((a) => a.from !== id);
+      UI.undo = [];
+      if (A.col === id) A.col = 'star';
+      save(); closeOver();
+    }, 'at-k ghost tall'));
+}
+function overFolder({ kind, name }) {
+  return nameSheet('폴더 이름', name, (t) => { for (const x of NOTES) if (x.kind === kind && x.folder === name) x.folder = t; for (const [k] of KINDS) if (k === kind && A.mix.slots[k].folder === name) A.mix.slots[k].folder = t; A.folder[kind] = t; saveNotes(); save(); }, h('p', { class: 'at-d' }, '폴더 안의 노트를 모두 지우거나 옮기면 폴더도 사라져요.'));
+}
+function overMix({ id }) {
+  const x = MIXES.find((y) => y.id === id);
+  return nameSheet('작가 조합', x.name, (t) => { x.name = t; saveMixes(); }, h('p', { class: 'at-d lat' }, x.artists.map((a) => `${a.name} ${a.w.toFixed(1)}`).join(', ')),
+    C.confirmBtn('조합 지우기', '한 번 더 누르기', () => { MIXES = MIXES.filter((y) => y !== x); saveMixes(); closeOver(); }, 'at-k ghost tall'));
+}
+function overArtist(o) {
+  const { tag, list } = o;
+  const m = MARK.get(tag) || {};
+  const gs = galsOf(tag);
+  const g = gs.find(([b]) => b === o.gal) || galFor(tag, 1);
+  const i = list ? list.indexOf(tag) : -1;
+  const mine = D.filter((x) => x.status === 'done' && x.recipe.artists.some((a) => a.name === tag)).slice(0, 12);
+  const step = (d) => { const t = list?.[i + d]; if (t) openOver('artist', { tag: t, list, gal: o.gal }); };
+  let x0 = 0;
+  const img = h('img', { alt: `${tag} 예시 그림`, referrerpolicy: 'no-referrer', src: g ? srcOf(tag, g[0]) : '' });
+  return h('div', { class: 'at-sheet wide' },
+    head(h('span', { class: 'lat' }, tag), btn('at-sq', icon(m.f ? 'star-on' : 'star', 28), () => { toggleStar(tag); renderOver(); }, { 'aria-label': '즐겨찾기' })),
+    h('div', { class: 'at-ov-pic', onpointerdown: (e) => { x0 = e.clientX; }, onpointerup: (e) => { const dx = e.clientX - x0; if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1); } }, g ? img : h('div', { class: 'at-msg' }, h('b', {}, '예시 그림이 없어요'))),
+    gs.length > 1 ? h('div', { class: 'at-row three' }, gs.map(([b, , t]) => btn(`at-k${g[0] === b ? ' on' : ''}`, t, () => { o.gal = b; renderOver(); }))) : null,
+    h('div', { class: 'at-row three' },
+      btn('at-k go', '조합에 넣기', () => { addArtists([tag]); C.toast('조합에 넣었어요', 'ok'); C.renderBar(); }),
+      btn('at-k sys', '한 장 뽑기', () => drawOne(tag)),
+      btn('at-k', '태그 복사', () => C.copy(`artist:${tag}`, '작가 태그'))),
+    h('span', { class: 'at-s lb' }, `지금 탭: ${m.c ? catName(m.c) : m.s ? '넘김' : '없음'} · 단부루 ${info(tag)[2] ? `${num(info(tag)[2])}장` : '200장 미만'}`),
+    h('div', { class: 'at-chips' }, [...FIXED.map(([id, name]) => ({ id, name })), ...CATS].map((c) => btn(`at-chip${m.c === c.id ? ' on' : ''}`, c.name, () => { putMark(tag, { c: m.c === c.id ? null : c.id, s: null }); renderOver(); }))),
+    h('input', { type: 'text', class: 'at-in sm', placeholder: '한 줄 메모', value: m.memo || '', onchange: (e) => putMark(tag, { memo: e.target.value.trim() }) }),
+    mine.length ? [h('span', { class: 'at-s lb' }, '이 작가로 뽑은 그림'), h('div', { class: 'at-grid inl' }, mine.map((s) => btn('at-cell', h('span', { class: 'at-th' }, thumbImg(s)), () => openOver('shot', { id: s.id }))))] : null);
+}
+function overNote({ x, fresh }) {
+  const f = { ...x };
+  const area = (k, label, ph, rows) => h('label', { class: 'at-f' }, h('span', { class: 'at-s' }, label), h('textarea', { rows, class: k === 'desc' ? '' : 'lat', placeholder: ph, autocapitalize: 'off', spellcheck: 'false', value: f[k] || '', oninput: (e) => { f[k] = e.target.value; } }));
+  const line = (k, label, ph) => h('label', { class: 'at-f' }, h('span', { class: 'at-s' }, label), h('input', { type: 'text', class: 'at-in sm', placeholder: ph, value: f[k] || '', oninput: (e) => { f[k] = e.target.value; } }));
+  const folderIn = line('folder', '폴더', '예: 중세 판타지');
+  const done = () => {
+    if (!String(f.name).trim() && !String(f.pos).trim()) { closeOver(); return; }
+    f.name = f.name.trim() || f.pos.slice(0, 20); f.folder = f.folder.trim(); f.updated = Date.now();
+    if (fresh) { NOTES.unshift(f); UI.open = f.id; } else Object.assign(noteById(x.id) || {}, f);
+    saveNotes(); C.toast('노트를 저장했어요', 'ok'); closeOver();
+  };
+  return h('div', { class: 'at-sheet' }, head(`${KIND[x.kind]} ${fresh ? '새 노트' : '노트 고치기'}`, btn('at-k go sm', '저장', done)),
+    line('name', '제목', '예: 반실사'), folderIn,
+    h('div', { class: 'at-chips' }, foldersOf(x.kind).map((n) => btn('at-chip', n, () => { f.folder = n; folderIn.querySelector('input').value = n; }))),
+    area('pos', '넣을 것 (프롬프트)', '태그나 영어 문장', 6), area('neg', '뺄 것 (네거티브)', '', 3), area('desc', '메모', '잘 나온 설정, 주의할 점', 2), line('url', '출처 주소', 'https://'));
+}
+function overCommon() {
+  const c = A.common;
+  const area = (k, label, rows, hint) => h('label', { class: 'at-f' }, h('span', { class: 'at-s' }, label), h('textarea', { rows, class: 'lat', autocapitalize: 'off', spellcheck: 'false', value: c[k], oninput: (e) => { c[k] = e.target.value; save(); } }), hint ? h('span', { class: 'at-s' }, hint) : null);
+  const sel = (k, label, opts) => h('label', { class: 'at-f' }, h('span', { class: 'at-s' }, label), h('select', { onchange: (e) => { c[k] = e.target.value; save(); renderOver(); } }, opts.map(([v, t]) => h('option', { value: v, selected: c[k] === v }, t))));
+  const n = (k, label, step, lo, hi) => h('label', { class: 'at-f' }, h('span', { class: 'at-s' }, label), h('input', { type: 'number', inputmode: 'decimal', step, value: c[k], onchange: (e) => { const v = Number(e.target.value); c[k] = Number.isFinite(v) && e.target.value !== '' ? Math.min(hi, Math.max(lo, v)) : DEF_COMMON[k]; e.target.value = c[k]; save(); } }));
+  const e = sceneEffective(params());
+  return h('div', { class: 'at-sheet' }, head('공통 프롬프트와 설정'),
+    h('p', { class: 'at-d' }, '도감에서 뽑는 모든 그림에 붙어요. 상황 뽑기와는 따로예요.'),
+    area('base', '공통 프롬프트', 2, '작가와 퀄리티 뒤에 붙어요'), area('char', '캐릭터 외형', 3, '캐릭터 칸 맨 앞에 붙어요'), area('neg', '공통 네거티브', 4, '반실사·실사 노트를 쓸 땐 realistic, 3d를 넣지 마세요'), area('charNeg', '캐릭터 네거티브', 2),
+    h('div', { class: 'at-two' }, sel('model', '모델', SCENE_MODELS), sel('size', '크기', SCENE_SIZES.map(([id, t, w, hh]) => [id, `${t} ${w}×${hh}`]))),
+    c.model === 'nai-diffusion-5-full' ? sel('effort', '세기', [['high', 'High'], ['medium', 'Medium (사용량이 적고 네거티브는 못 써요)']]) : null,
+    h('div', { class: 'at-two' }, n('steps', '스텝', 1, 1, 50), n('scale', '가이던스 (CFG)', 0.1, 0, 10), n('rescale', '리스케일', 0.05, 0, 1), sel('sampler', '샘플러', SCENE_SAMPLERS), n('wmin', '무작위 가중치 최소', 0.1, 0.1, 3), n('wmax', '무작위 가중치 최대', 0.1, 0.1, 3)),
+    h('label', { class: 'at-f' }, h('span', { class: 'at-s' }, '시드 (비우면 매번 다르게)'), h('input', { type: 'text', inputmode: 'numeric', class: 'at-in sm', value: c.seed, oninput: (ev) => { c.seed = ev.target.value.replace(/\D/g, ''); ev.target.value = c.seed; save(); } })),
+    h('p', { class: 'at-d' }, isFreeForOpus(e) ? `${e.width}×${e.height}, ${e.steps}스텝이라 Opus 무료 범위예요.` : `${e.width}×${e.height}, ${e.steps}스텝은 Anlas가 들어요.`),
+    h('span', { class: 'at-s lb' }, '분류·노트 백업'),
+    h('div', { class: 'at-row two' }, btn('at-k', '파일로 내보내기', backup), h('label', { class: 'at-k' }, '파일에서 가져오기', h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: (ev) => restore(ev.target.files?.[0]) }))),
+    h('p', { class: 'at-d' }, '앱을 지우면 분류와 노트도 사라져요. 가끔 내보내 두세요.'));
+}
+function backup() {
+  const data = { app: 'nai-supporter', type: 'atlas', version: 1, exported: Date.now(), cats: CATS, marks: [...MARK.values()], notes: NOTES, mixes: MIXES, common: A.common };
+  C.saveFile(`작가도감_${C.stamp()}.json`, new Blob([JSON.stringify(data)], { type: 'application/json' }));
+}
+// 가져오기는 합치기: 같은 작가·노트는 더 최근 것을 남긴다. 탭은 이름이 같으면 하나로 합친다.
+async function restore(file) {
+  if (!file) return;
+  try {
+    const j = JSON.parse(await file.text());
+    if (j?.type !== 'atlas') throw new Error('작가 도감 백업 파일이 아니에요');
+    const map = { lack: 'lack', hate: 'hate' };
+    for (const c of j.cats || []) { let mineC = CATS.find((x) => x.id === c.id || x.name === c.name); if (!mineC) { mineC = { id: String(c.id), name: String(c.name) }; CATS.push(mineC); } map[c.id] = mineC.id; }
+    let n = 0;
+    for (const m of j.marks || []) { if (!m?.tag || (MARK.get(m.tag)?.at || 0) >= (m.at || 0)) continue; const x = { ...m }; if (x.c) x.c = map[x.c]; if (!x.c) delete x.c; MARK.set(x.tag, x); await store.markPut(x); n++; }
+    let k = 0;
+    for (const x of j.notes || []) { if (!x?.id || !KIND[x.kind]) continue; const cur = noteById(x.id); if (!cur) { NOTES.push(x); k++; } else if ((x.updated || 0) > (cur.updated || 0)) { Object.assign(cur, x); k++; } }
+    for (const x of j.mixes || []) if (x?.id && Array.isArray(x.artists) && !MIXES.some((y) => y.id === x.id)) MIXES.push(x);
+    await saveCats(); saveNotes(); await saveMixes();
+    C.toast(`가져왔어요: 작가 ${num(n)}명, 노트 ${num(k)}개`, 'ok');
+    closeOver();
+  } catch (e) { C.toast(`가져오지 못했어요: ${e?.message || e}`, 'bad'); }
+}
+function overShot({ id }) {
+  const list = D.filter((g) => g.status === 'done');
+  const i = list.findIndex((g) => g.id === id);
+  const g = list[i];
+  if (!g) { setTimeout(closeOver); return h('div'); }
+  const step = (d) => { const n = list[i + d]; if (n) { UI.shot = n.id; openOver('shot', { id: n.id }); } };
+  const img = h('img', { alt: '뽑은 그림' });
+  blobUrl(g.imgId).then((u) => { if (u) img.src = u; });
+  let x0 = 0;
+  const r = g.recipe;
+  const file = `도감_${C.stamp(g.created)}_${g.no + 1}_${g.seed}.png`;
+  const withBlob = async (fn) => { const b = await store.imageGet(g.imgId); if (b) fn(file, b); };
+  const loadMix = () => {
+    A.mix.artists = JSON.parse(JSON.stringify(r.artists)); A.mix.mode = r.mode; A.mix.randW = false;
+    for (const [k] of KINDS) { const ids = (r.notes[k] || []).map((x) => x.id).filter(noteById); A.mix.slots[k] = { ...A.mix.slots[k], mode: 'pick', ids }; }
+    UI.over = null; renderOver(); go('mix'); C.toast('이 그림의 조합을 불러왔어요', 'ok');
+  };
+  return h('div', { class: 'at-sheet wide' }, head(`${i + 1} / ${list.length}`, btn('at-k sm', '공유', () => withBlob(C.shareBlob)), btn('at-k go sm', '저장', () => withBlob(C.saveBlob))),
+    h('div', { class: 'at-ov-pic', onpointerdown: (e) => { x0 = e.clientX; }, onpointerup: (e) => { const dx = e.clientX - x0; if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1); } }, img),
+    h('div', { class: 'at-row two' }, btn('at-k sys', '이 조합 다시', () => again(g)), btn('at-k sys', '조합 불러오기', loadMix)),
+    h('div', { class: 'at-row two' }, btn('at-k', '퀄리티 킵', () => keepQ(g), { disabled: !r.notes.q?.length }),
+      btn('at-k', '작가 조합 저장', () => { const x = { id: uid('m'), name: r.artists.slice(0, 2).map((a) => a.name).join(' + ') + (r.artists.length > 2 ? ` 외 ${r.artists.length - 2}` : ''), artists: JSON.parse(JSON.stringify(r.artists)) }; MIXES.unshift(x); saveMixes(); C.toast('작가 조합을 저장했어요. 조합의 + 에서 불러와요', 'ok'); }, { disabled: !r.artists.length })),
+    h('dl', { class: 'at-dl' }, r.artists.length ? [h('dt', {}, '작가'), h('dd', { class: 'lat' }, artText(r))] : null, KINDS.filter(([k]) => r.notes[k]?.length).map(([k, label]) => [h('dt', {}, label), h('dd', {}, r.notes[k].map((x) => x.name).join(', '))]), h('dt', {}, '시드'), h('dd', {}, String(g.seed))),
+    h('div', { class: 'at-row three' }, btn('at-k', '프롬프트 복사', () => C.copy(g.params.prompt, '프롬프트')), btn('at-k', '캐릭터 복사', () => C.copy(g.params.chars[0]?.prompt || '', '캐릭터 프롬프트'), { disabled: !g.params.chars[0] }), btn('at-k', '네거티브 복사', () => C.copy(g.params.negative, '네거티브'))),
+    h('div', { class: 'at-row two' }, btn('at-k', '시드 복사', () => C.copy(String(g.seed), '시드')), C.confirmBtn('그림 지우기', '한 번 더 누르기', () => { const n = list[i + 1] || list[i - 1]; deleteShot(g); if (n) openOver('shot', { id: n.id }); else closeOver(); }, 'at-k ghost')));
+}
+
+export function atlasBack() {
+  if (UI.over) { closeOver(); return true; }
+  if (UI.make) { UI.make = false; C.renderView(); return true; }
+  if (UI.sel) { UI.sel = null; C.renderView(); return true; }
+  if (UI.open) { UI.open = null; C.renderView(); return true; }
+  if (A.view !== 'sort') { go('sort'); return true; }
+  return false;
+}

@@ -1,15 +1,15 @@
 // 폰 안에 저장: 설정·즐겨찾기(kv), 뽑기 기록(runs), 그림 PNG(images), 상황 뽑기 기록(gens). 모두 IndexedDB.
-// v2(상황 뽑기)에서 gens 저장소만 새로 생겼다. 예전 저장소는 그대로 둔다.
+// v2(상황 뽑기)에서 gens, v3(작가 도감)에서 marks(작가마다 분류)·dgens(도감에서 뽑은 그림)가 새로 생겼다. 예전 저장소는 그대로 둔다.
 const DB_NAME = 'nai-artist-shuffle';
 
 let dbp = null;
 function db() {
   if (!dbp) {
     dbp = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 2);
+      const req = indexedDB.open(DB_NAME, 3);
       req.onupgradeneeded = () => {
         const d = req.result;
-        for (const s of ['kv', 'runs', 'images', 'gens']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
+        for (const s of ['kv', 'runs', 'images', 'gens', 'marks', 'dgens']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -51,6 +51,17 @@ export const genDelete = (id) => tx('gens', 'readwrite', (s) => s.delete(id));
 export async function genList() {
   const all = await tx('gens', 'readonly', (s) => s.getAll());
   return (all || []).sort((a, b) => b.created - a.created || (b.no || 0) - (a.no || 0));
+}
+
+// 작가 도감: 작가 한 명의 분류를 한 줄씩 따로 저장한다 (1만 명이 넘어도 누를 때마다 한 줄만 쓴다)
+export const markPut = (m) => tx('marks', 'readwrite', (s) => s.put(m, m.tag));
+export const markDelete = (tag) => tx('marks', 'readwrite', (s) => s.delete(tag));
+export const markList = () => tx('marks', 'readonly', (s) => s.getAll()).then((x) => x || []);
+export const dgenPut = (g) => tx('dgens', 'readwrite', (s) => s.put(g, g.id));
+export const dgenDelete = (id) => tx('dgens', 'readwrite', (s) => s.delete(id));
+export async function dgenList() {
+  const all = await tx('dgens', 'readonly', (s) => s.getAll());
+  return (all || []).sort((a, b) => b.created - a.created || (a.no || 0) - (b.no || 0));
 }
 
 export async function usage() {

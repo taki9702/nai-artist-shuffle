@@ -9,6 +9,7 @@ import * as store from './store.js';
 import { initScene, loadScene, viewScene, renderSheet as renderSceneSheet, takeResult, syncStatus, sceneBack, isSceneKey, renderGoBar, sceneImages } from './scene.js';
 import { initClean, viewClean, cleanBack } from './clean.js';
 import { initCg, loadCg, viewCg, cgBack, cgKey } from './cg.js';
+import { initAtlas, loadAtlas, viewAtlas, atlasNav, atlasBack, atlasTake, atlasSync, isAtlasKey } from './atlas.js';
 import {
   native, Filesystem, toBase64, http, copyToClipboard, openExternal, downloadBlob, onBackButton, minimizeApp,
   styleStatusBar, keepAwake, backgroundWork, backgroundNotice, askNotifications, batteryState, shareFile, Gen, fromBase64,
@@ -98,7 +99,7 @@ async function load() {
   S.meta = meta && typeof meta === 'object' ? meta : {};
   S.folders = Array.isArray(folders) ? folders : [];
   S.cups = Array.isArray(cups) ? cups : [];
-  S.app = ['scene', 'clean', 'cg'].includes(app) ? app : 'shuffle';
+  S.app = ['scene', 'atlas', 'clean', 'cg'].includes(app) ? app : 'shuffle';
   document.documentElement.dataset.app = S.app;
   S.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   S.locks = locks || {};
@@ -196,6 +197,7 @@ async function syncNative() {
     let fatal = '';
     for (const r of results) {
       if (isSceneKey(r.key)) { if (await takeResult(r)) acks.push(r.key); continue; }
+      if (isAtlasKey(r.key)) { if (await atlasTake(r)) acks.push(r.key); if (r.fatal) fatal = r.error || ''; continue; }
       acks.push(r.key);
       const k = parseKey(r.key);
       const run = k && runById(k.runId);
@@ -238,6 +240,7 @@ async function syncNative() {
     for (const run of touched) await store.runPut(run).catch(() => {});
     if (acks.length) await Gen.genAck({ keys: acks }).catch(() => {});
     syncStatus({ current: st.current, queueKeys: Array.isArray(st.queueKeys) ? st.queueKeys : [], busy, pending });
+    atlasSync({ current: st.current, queueKeys: Array.isArray(st.queueKeys) ? st.queueKeys : [], busy, pending });
     Q.busy = busy;
     Q.done = Number(st.done) || 0;
     Q.total = Number(st.total) || 0;
@@ -1961,6 +1964,7 @@ function tasteGroups(names, fallback) {
 const APPS = [
   { id: 'shuffle', title: '작가 셔플', desc: '그림체 탐색 · 뽑기 · 결과 · 기록 · 즐겨찾기 · 그림체', icon: '🎨' },
   { id: 'scene', title: '상황 뽑기', desc: 'NAI 화면처럼 생성 · 여러 장 예약 · 상황 노트', icon: '🎬' },
+  { id: 'atlas', title: '작가 도감', desc: '작가 1만 7천 명을 크게 보고 분류 · 노트를 골라 바로 뽑기', icon: '★' },
   { id: 'cg', title: 'CG 묶음', desc: '이어지는 일러스트를 순서대로 · 한 장씩 크게 · 순서대로 저장', icon: '🖼' },
   { id: 'clean', title: 'EXIF 제거', desc: '메타데이터 지우고 랜덤 이름으로 새로 저장 · JPG/PNG/WEBP', icon: '🧹' },
 ];
@@ -1999,6 +2003,7 @@ function renderAppbar() {
   bar.append(
     h('button', { class: 'icon-btn', onclick: openDrawer, 'aria-label': '메뉴 열기' }, '☰'),
     h('span', { class: 'appbar-title' }, app.title),
+    ...(S.app === 'atlas' ? [atlasNav()] : []),
     h('button', { class: `icon-btn${S.view === 'settings' && S.app === 'shuffle' ? ' on' : ''}`, 'aria-label': '설정', onclick: () => { S.app = 'shuffle'; document.documentElement.dataset.app = 'shuffle'; S.view = S.view === 'settings' ? 'make' : 'settings'; renderAll(); window.scrollTo(0, 0); } }, '⚙'));
 }
 
@@ -2073,7 +2078,7 @@ function renderView() {
   const main = document.getElementById('main');
   const y = window.scrollY;
   main.innerHTML = '';
-  const fn = S.app === 'scene' ? viewScene : S.app === 'clean' ? viewClean : S.app === 'cg' ? viewCg : { make: viewMake, result: viewResult, history: viewHistory, fav: viewFavs, styles: viewStyles, settings: viewSettings }[S.view];
+  const fn = S.app === 'scene' ? viewScene : S.app === 'clean' ? viewClean : S.app === 'atlas' ? viewAtlas : S.app === 'cg' ? viewCg : { make: viewMake, result: viewResult, history: viewHistory, fav: viewFavs, styles: viewStyles, settings: viewSettings }[S.view];
   main.append(fn());
   window.scrollTo(0, S.app === 'cg' || (S.app === 'shuffle' && (S.view === 'result' || S.view === 'fav' || S.view === 'styles')) ? y : 0);
   if (S.view === 'result' && S.detail) centerActiveTab();
@@ -2106,6 +2111,7 @@ function renderAll() {
 onBackButton(() => {
   if (CM.open) { closeCopyMenu(); return; }
   if (S.app === 'scene' && sceneBack()) return;
+  if (S.app === 'atlas' && atlasBack()) return;
   if (S.app === 'clean' && cleanBack()) return;
   if (S.app === 'cg' && cgBack()) return;
   if (V.open) { closeViewer(); return; }
@@ -2145,11 +2151,21 @@ document.addEventListener('keydown', (e) => {
     },
   });
   initClean({ h, toast, confirmBtn, stamp, renderView: () => renderView(), sceneImages: () => sceneImages(), saveAs: (n, b, folder, quiet) => saveBlobAs(n, b, folder, quiet) });
+  initAtlas({
+    h, toast, confirmBtn, native, Gen, Filesystem, http, fromBase64, stamp, when, askNotifications, openExternal,
+    app: () => S.app, apiKey: () => S.settings.apiKey, sub: () => S.sub, refreshSub: () => refreshSub(),
+    copy: (t, w) => copy(t, w), saveBlob: (n, b) => saveBlobAs(n, b), shareBlob: (n, b) => shareBlobAs(n, b),
+    saveFile: (n, b) => saveBlobAs(n, b, 'Download/NAISupporter'),
+    renderBar: () => renderAppbar(), renderView: () => renderView(), sync: () => syncNative(), pending: (d) => { pending += d; },
+    stopAll: () => { Gen.genCancel().then(syncNative).catch(() => {}); },
+    defaults: () => S.settings,
+  });
   initCg({ h, toast, confirmBtn, stamp, when, renderView: () => renderView(), sceneImages: () => sceneImages(), saveAs: (n, b, folder, quiet) => saveBlobAs(n, b, folder, quiet) });
   try {
     await load();
     await loadScene();
     await loadCg();
+    await loadAtlas();
   } catch (e) {
     toast(`저장된 데이터를 읽지 못했어요: ${e?.message || e}`, 'bad');
   }
