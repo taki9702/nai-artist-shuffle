@@ -32,7 +32,7 @@ const A = {
   view: 'sort', letter: 'A', cursor: {}, scope: 'new', gal: 1,
   col: 'star', kind: 'q', folder: {}, pad: 'q', common: { ...DEF_COMMON },
   mix: { artists: [], mode: 'mix', count: 4, randW: false, slots: newSlots() },
-  shuf: { from: ['star'], lo: 4, hi: 9, wlo: 0.2, whi: 1.6, avg: 0.8, count: 8, folder: '', pane: 'dir' },
+  shuf: { from: ['star'], lo: 4, hi: 9, wlo: 0.2, whi: 1.6, avg: 0.8, count: 8, folder: '', pane: 'dir', wide: false },
   seedV: 0, catOpen: false, labTip: false,
 };
 const DEF_SHUF = { ...A.shuf };
@@ -40,7 +40,7 @@ let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 
 let artState = 'none';
 const MARK = new Map();                    // 작가 -> { tag, c: 탭, s: 넘김, f: 즐겨찾기, memo, at }
 let CATS = [], NOTES = [], MIXES = [], D = [];
-const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null, dir: null, dirN: 24 };
+const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null, dir: null, dirN: 24, rankDir: null };
 const Q = { keys: [], cur: null, items: [], busy: false };
 const urls = new Map();
 
@@ -834,7 +834,7 @@ async function runShuf() {
   await enqueue(rollStyles(n).map((artists) => { const recipe = { mode: 'mix', artists, notes: {} }; return { recipe, params: compose(recipe), seed, roll: true }; }));
 }
 
-// 화면은 둘: 폴더(무엇을 섞을지 고르기)와 뽑은 그림. 뽑기를 누르면 그림 쪽으로 넘어간다.
+// 화면은 셋: 작가 폴더(무엇을 섞을지 고르기), 뽑은 그림, 등급 폴더. 뽑기를 누르면 그림 쪽으로 넘어간다.
 function viewShuf() {
   const root = h('div', { class: 'at at-sh' });
   UI.cells = new Map();
@@ -843,21 +843,21 @@ function viewShuf() {
   return root;
 }
 const ofCount = (g) => D.reduce((n, x) => n + (x.of === g.id && x.status === 'done' ? 1 : 0), 0);
-function setPane(v) { A.shuf.pane = v; UI.confirm = 0; save(); const l = document.querySelector('.at-sh-list, .at-dir'); if (l) l.scrollTop = 0; drawShuf(); }
+function setPane(v) { A.shuf.pane = v; UI.rankDir = null; UI.limit = 60; UI.confirm = 0; save(); const l = document.querySelector('.at-sh-list, .at-dir'); if (l) l.scrollTop = 0; drawShuf(); }
 function drawShuf(root = document.querySelector('.at-sh'), part = false) {
   if (!root) return;
   const dir = A.shuf.pane === 'dir';
   // 뽑는 동안 폴더 화면에서는 숫자와 아래 판만 바꾼다(펼쳐 둔 폴더와 누르던 손가락을 건드리지 않게)
   if (part && dir && root.querySelector('.at-dir')) { root.querySelector('.at-sh-seg').replaceWith(shufSeg()); root.querySelector('.at-board').replaceWith(shufBoard()); return; }
   const top = root.querySelector('.at-sh-list, .at-dir')?.scrollTop || 0;
-  root.replaceChildren(shufSeg(), dir ? shufDir() : shufList(), shufBoard());
+  root.replaceChildren(shufSeg(), dir ? shufDir() : A.shuf.pane === 'rank' ? shufRank() : shufList(), A.shuf.pane === 'rank' ? rankBoard() : shufBoard());
   const l = root.querySelector('.at-sh-list, .at-dir');
   if (l) l.scrollTop = top;
 }
 function shufSeg() {
-  const on = shufPlan().on.length, n = D.filter((g) => g.roll).length, dir = A.shuf.pane === 'dir';
-  const seg = (id, label, sub) => btn(`at-sh-t${(id === 'dir') === dir ? ' on' : ''}`, [label, h('small', {}, sub)], () => setPane(id), { 'aria-pressed': (id === 'dir') === dir });
-  return h('div', { class: 'at-sh-seg' }, seg('dir', '폴더', on ? `${on}개 고름` : '고르기'), seg('pic', '뽑은 그림', num(n)));
+  const on = shufPlan().on.length, n = D.filter((g) => g.roll).length, r = D.filter((g) => g.rank && g.status === 'done').length, at = A.shuf.pane;
+  const seg = (id, label, sub) => btn(`at-sh-t${id === at ? ' on' : ''}`, [label, h('small', {}, sub)], () => setPane(id), { 'aria-pressed': id === at });
+  return h('div', { class: 'at-sh-seg' }, seg('dir', '작가 폴더', on ? `${on}개 고름` : '고르기'), seg('pic', '뽑은 그림', `${num(n)}장`), seg('rank', '등급', `${num(r)}장 나눔`));
 }
 // 폴더 카드: 누르면 섞을 것으로 고르고, 화살표를 누르면 그 자리에서 펼쳐 안의 작가를 본다.
 function shufDir() {
@@ -899,6 +899,76 @@ function dirOpen([id, , l]) {
   UI.covers.set(`open:${id}`, { key, el });
   return el;
 }
+// ---------------------------------------------------------------- 뽑은 그림 등급: 작가 분류처럼 크게 보며 나누고, 등급마다 폴더로 모은다
+const RANKS = [[5, '최상'], [4, '상'], [3, '중'], [2, '하'], [1, '최하']];
+const RANK = Object.fromEntries(RANKS);
+function setRank(g, v) { if (v) g.rank = v; else delete g.rank; store.dgenPut(g).catch(fail); }
+// 0 = 안 나눈 그림(섞기에서 뽑은 것과 그 비교 그림), 1~5 = 등급
+const rankList = (v) => D.filter((g) => g.status === 'done' && (v ? g.rank === v : !g.rank && (g.roll || g.of)));
+const rankName = (v) => RANK[v] || '안 나눈 그림';
+const shotLabel = (g) => { const q = g.recipe.notes?.q || []; return `작가 ${g.recipe.artists.length}명 · ${q.length ? q.map((x) => x.name || '노트').join(', ') : '작태만'}`; };
+function shufRank() {
+  if (UI.rankDir !== null) return rankDir(UI.rankDir);
+  const box = h('div', { class: 'at-dir' });
+  box.append(h('div', { class: 'at-dir-g pad' }, [[0, '안 나눈 그림'], ...RANKS].map(([v, name]) => {
+    const l = rankList(v);
+    return h('div', { class: 'at-dir-c' }, btn('at-dir-m', [h('span', { class: 'at-dir-p' }, l.slice(0, 3).map((g) => h('span', { class: 'at-th' }, thumbImg(g)))), h('span', { class: 'at-dir-n' }, h('b', {}, name), h('small', {}, `${num(l.length)}장`))], () => { UI.rankDir = v; UI.limit = 60; const d = document.querySelector('.at-dir'); if (d) d.scrollTop = 0; drawShuf(); }, { 'aria-label': `${name} ${l.length}장 열기` }));
+  })));
+  return box;
+}
+function rankDir(v) {
+  const l = rankList(v);
+  const box = h('div', { class: 'at-sh-list' }, h('div', { class: 'at-rk-h' }, btn('at-sq', icon('back'), () => { UI.rankDir = null; drawShuf(); }, { 'aria-label': '등급 폴더로' }), h('b', {}, rankName(v)), h('span', { class: 'at-s' }, `${num(l.length)}장`)));
+  if (!l.length) box.append(h('p', { class: 'at-s pad' }, v ? '아직 이 등급에 넣은 그림이 없어요.' : '안 나눈 그림이 없어요.'));
+  box.append(h('div', { class: 'at-sh-grid' }, l.slice(0, UI.limit).map((g) => {
+    const key = `rank:${g.id}`, had = UI.cells.get(key);
+    if (had) return had.el;
+    const el = hold(btn('at-sh-c s-done', [thumbImg(g), g.of ? h('span', { class: 'at-sh-n' }, '노트') : null], () => openRank(g.rank || 0, g.id), { style: `aspect-ratio:${g.width}/${g.height}`, 'aria-label': shotLabel(g) }), () => openOver('shot', { id: g.id }));
+    UI.cells.set(key, { el });
+    return el;
+  })));
+  box.addEventListener('scroll', () => { if (UI.limit < l.length && box.scrollTop + box.clientHeight > box.scrollHeight - 900) { UI.limit += 60; drawShuf(); } }, { passive: true });
+  return box;
+}
+// v 폴더의 그림을 한 장씩. 목록은 열 때 정해 두어, 등급을 바꿔도 순서가 흔들리지 않는다.
+function openRank(v, id, ids) {
+  const l = ids || rankList(v).map((g) => g.id);
+  if (!l.length) { C.toast('나눌 그림이 없어요'); return; }
+  openOver('rank', { v, ids: l, i: Math.max(0, l.indexOf(id)), undo: [] });
+}
+function overRank(R) {
+  while (R.i < R.ids.length && !D.some((g) => g.id === R.ids[R.i])) R.ids.splice(R.i, 1);   // 그 사이 지운 그림
+  const g = D.find((x) => x.id === R.ids[R.i]);
+  const step = (d) => { const n = R.i + d; if (n < 0 || n > R.ids.length) return; R.i = n; renderOver(); };
+  const undo = () => { const u = R.undo.pop(); if (!u) return; const x = D.find((y) => y.id === u.id); if (x) setRank(x, u.rank); R.i = u.i; renderOver(); };
+  if (!g) {
+    const left = R.v ? [] : rankList(0).map((x) => x.id);
+    return h('div', { class: 'at-lab' }, h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, '등급 나누기')),
+      h('div', { class: 'at-msg' }, h('b', {}, left.length ? `건너뛴 그림이 ${num(left.length)}장 있어요` : '끝까지 봤어요'),
+        left.length ? btn('at-k go', '남은 그림 다시 보기', () => openRank(0, null, left)) : null,
+        btn('at-k sys', '등급 폴더 보기', () => { A.shuf.pane = 'rank'; UI.rankDir = null; save(); closeOver(); }),
+        R.undo.length ? btn('at-k', '마지막 되돌리기', undo) : null));
+  }
+  const img = h('img', { class: 'at-big', alt: shotLabel(g), draggable: 'false' });
+  blobUrl(g.imgId).then((u) => { if (u) img.src = u; });
+  const nx = D.find((x) => x.id === R.ids[R.i + 1]);
+  if (nx) blobUrl(nx.imgId).then((u) => { if (u) new Image().src = u; });
+  const box = h('div', { class: 'at-stage ok' }, img);
+  touchPic(box, img, { tap: () => {}, next: () => step(1), prev: () => step(-1) });
+  const put = (v) => { R.undo.push({ id: g.id, rank: g.rank || 0, i: R.i }); setRank(g, v); step(1); };
+  return h('div', { class: 'at-lab' },
+    h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, `${rankName(R.v)} ${R.i + 1}/${R.ids.length}`, h('span', { class: 'at-s el' }, shotLabel(g))),
+      g.recipe.artists.length ? btn('at-k sm', '비교', () => openLab(g, { ...R }), { 'aria-label': '퀄리티 비교' }) : null, btn('at-k sm', '더보기', () => openOver('shot', { id: g.id, back: { ...R } }))),
+    box,
+    h('div', { class: 'at-board' }, h('div', { class: 'at-rk' }, RANKS.map(([v, name]) => btn(`at-k${g.rank === v ? ' on' : ''}`, name, () => put(v), { 'aria-pressed': g.rank === v }))),
+      h('div', { class: 'at-row two thin' }, btn('at-k ghost', [icon('undo', 18), '되돌리기'], undo, { disabled: !R.undo.length }), btn('at-k ghost', '건너뛰기', () => step(1)))));
+}
+function rankBoard() {
+  const n = rankList(0).length, v = UI.rankDir, here = v ? rankList(v).length : 0;
+  return h('div', { class: 'at-board' }, v ? btn('at-k go tall', `${rankName(v)} ${num(here)}장 크게 보며 다시 나누기`, () => openRank(v), { disabled: !here })
+    : btn('at-k go tall', n ? `안 나눈 그림 ${num(n)}장 나누기` : '나눌 그림이 없어요', () => openRank(0), { disabled: !n }));
+}
+
 function shufList() {
   const all = D.filter((g) => g.roll);
   if (!all.length) return h('div', { class: 'at-msg' }, h('b', {}, '아직 뽑은 작태가 없어요'), h('span', { class: 'at-d' }, '폴더를 고르고 뽑으면 여기에 나와요. 마음에 드는 그림을 누르면 퀄리티 노트를 같은 시드로 대 볼 수 있어요.'));
@@ -911,7 +981,8 @@ function shufList() {
       const b = all.filter((x) => x.roll === last), done = b.filter((x) => x.status === 'done').length;
       const same = b.every((x) => x.seed === b[0].seed) && b.length > 1;
       grid = h('div', { class: 'at-sh-grid' });
-      box.append(h('p', { class: 'at-s at-sh-h' }, [C.when(last), same ? '같은 시드' : '', done < b.length ? `${done}/${b.length}` : `${b.length}장`].filter(Boolean).join(' · ')), grid);
+      const raw = b.filter((x) => x.status === 'done' && !x.rank).map((x) => x.id);
+      box.append(h('div', { class: 'at-sh-h' }, h('span', { class: 'at-s' }, [C.when(last), same ? '같은 시드' : '', done < b.length ? `${done}/${b.length}` : `${b.length}장`].filter(Boolean).join(' · ')), raw.length ? btn('at-k sm', '등급 나누기', () => openRank(0, null, raw)) : null), grid);
     }
     grid.append(shufCell(g));
   }
@@ -920,11 +991,11 @@ function shufList() {
 }
 // 상태가 그대로인 칸은 다시 만들지 않는다(그림이 깜빡이지 않게)
 function shufCell(g) {
-  const n = ofCount(g), key = `${g.status}|${n}`;
+  const n = ofCount(g), key = `${g.status}|${n}|${g.rank || 0}`;
   const had = UI.cells.get(g.id);
   if (had && had.key === key) return had.el;
   const word = { wait: '대기', run: '뽑는 중', fail: '실패 · 다시 뽑기', stop: '멈춤 · 다시 뽑기' }[g.status];
-  const el = hold(btn(`at-sh-c s-${g.status}`, g.status === 'done' ? [thumbImg(g), n ? h('span', { class: 'at-sh-n' }, `비교 ${n}`) : null] : h('span', {}, word), () => {
+  const el = hold(btn(`at-sh-c s-${g.status}`, g.status === 'done' ? [thumbImg(g), g.rank ? h('span', { class: 'at-sh-n l' }, RANK[g.rank]) : null, n ? h('span', { class: 'at-sh-n' }, `비교 ${n}`) : null] : h('span', {}, word), () => {
     if (g.status === 'done') openLab(g); else if (g.status === 'fail' || g.status === 'stop') { if (g.error) C.toast(g.error); retry(g); }
   }, { style: `aspect-ratio:${g.width}/${g.height}`, 'aria-label': g.status === 'done' ? `작태 ${g.no + 1}, 작가 ${g.recipe.artists.length}명` : word }), () => { if (g.status === 'done') { UI.shot = g.id; openOver('shot', { id: g.id }); } });
   UI.cells.set(g.id, { key, el });
@@ -1008,12 +1079,15 @@ function overLab(L) {
   touchPic(box, img, { tap: () => { if (L.pick) { L.raw = !L.raw; paintLab(); } }, next: () => move(1), prev: () => move(-1) });
   const i = list.findIndex((x) => x.id === L.g.id);
   const pad = h('div', { class: 'at-lb-pad' });
+  const wide = btn('at-fb', [], () => { A.shuf.wide = !A.shuf.wide; save(); size(); });
+  const size = () => { const w = A.shuf.wide; pad.classList.toggle('row', !w); wide.replaceChildren(icon(w ? 'down' : 'up', 18), h('small', {}, w ? '접기' : '펼치기')); wide.setAttribute('aria-expanded', w); wide.setAttribute('aria-label', w ? '노트 접기' : '노트 모두 펼치기'); };
+  size();
   const folders = foldersOf('q');
   if (A.shuf.folder && !folders.includes(A.shuf.folder)) A.shuf.folder = '';
   const chips = h('div', { class: 'at-fold one' });
   const fill = () => {
     const f = A.shuf.folder;
-    chips.replaceChildren(...['', ...folders].map((x) => btn(`at-chip${f === x ? ' on' : ''}`, x || '전체', () => { A.shuf.folder = x; L.all = false; save(); fill(); pad.scrollTop = 0; })));
+    chips.replaceChildren(...['', ...folders].map((x) => btn(`at-chip${f === x ? ' on' : ''}`, x || '전체', () => { A.shuf.folder = x; L.all = false; save(); const x0 = chips.scrollLeft; fill(); pad.scrollTop = pad.scrollLeft = 0; chips.scrollLeft = x0; })));
     L.keys = [];
     const key = (x, label) => {
       const b = btn('at-k at-lb-k', [h('span', { class: 'th' }), h('span', { class: 'tx' }, h('span', { class: 'cl2' }, label), h('small', {}))], () => labTap(L, x));
@@ -1035,7 +1109,7 @@ function overLab(L) {
   const el = h('div', { class: 'at-lab' },
     h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, i < 0 ? '퀄리티 비교' : `작태 ${i + 1}/${list.length}`, h('span', { class: 'at-s' }, ` 작가 ${L.g.recipe.artists.length}명`)), keep,
       btn('at-k sm', '더보기', () => { const g = labNow(L); if (g?.status === 'done') openOver('shot', { id: g.id, back: { ...L } }); else C.toast('아직 뽑은 그림이 없어요'); })),
-    box, h('div', { class: 'at-board' }, med ? h('p', { class: 'at-s' }, '이 그림은 Medium이라 노트의 네거티브는 안 먹어요') : null, chips, pad));
+    box, h('div', { class: 'at-board' }, med ? h('p', { class: 'at-s' }, '이 그림은 Medium이라 노트의 네거티브는 안 먹어요') : null, h('div', { class: 'at-lb-f' }, chips, wide), pad));
   UI.over = L;
   fill();
   return el;
@@ -1338,7 +1412,7 @@ function renderOver() {
   document.body.classList.toggle('viewer-open', Boolean(UI.over));
   if (!UI.over) return;
   const o = UI.over;
-  const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix, lab: overLab, shufset: overShufSet }[o.kind](o);
+  const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix, lab: overLab, rank: overRank, shufset: overShufSet }[o.kind](o);
   root.append(body);
 }
 const head = (title, ...right) => h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, title), right);
@@ -1534,6 +1608,7 @@ function overShot({ id }) {
   };
   return h('div', { class: 'at-sheet wide' }, head(`${i + 1} / ${list.length}`, btn('at-k sm', '공유', () => withBlob(C.shareBlob)), btn('at-k go sm', '저장', () => withBlob(C.saveBlob))),
     h('div', { class: 'at-ov-pic', onpointerdown: (e) => { x0 = e.clientX; }, onpointerup: (e) => { const dx = e.clientX - x0; if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1); } }, img),
+    h('div', { class: 'at-rk' }, RANKS.map(([v, name]) => btn(`at-k${g.rank === v ? ' on' : ''}`, name, () => { const y = document.getElementById('atlas-over').scrollTop; setRank(g, g.rank === v ? 0 : v); renderOver(); document.getElementById('atlas-over').scrollTop = y; }, { 'aria-pressed': g.rank === v }))),
     h('div', { class: 'at-row two' }, btn('at-k sys', '이 조합 다시', () => again(g)), btn('at-k sys', '조합 불러오기', loadMix)),
     r.artists.length ? h('div', { class: 'at-row two' }, btn('at-k', '퀄리티 비교', () => openLab(g)), C.confirmBtn('작가 셔플로', '셔플 작가를 바꿔요', () => { UI.over = null; renderOver(); C.toShuffle(JSON.parse(JSON.stringify(r.artists))); }, 'at-k')) : null,
     h('div', { class: 'at-row two' }, btn('at-k', '퀄리티 킵', () => keepQ(g), { disabled: !r.notes.q?.length }),
@@ -1545,6 +1620,7 @@ function overShot({ id }) {
 
 export function atlasBack() {
   if (UI.over) { closeOver(); return true; }
+  if (A.view === 'shuf' && A.shuf.pane === 'rank' && UI.rankDir !== null) { UI.rankDir = null; drawShuf(); return true; }
   if (A.view === 'shuf' && UI.dir) { UI.dir = null; drawShuf(); return true; }
   if (UI.make) { UI.make = false; C.renderView(); return true; }
   if (UI.sel) { UI.sel = null; C.renderView(); return true; }
