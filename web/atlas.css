@@ -183,3 +183,5 @@ html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); b
 .at-lb-k { padding: 0 8px 0 0; gap: 8px; justify-content: flex-start; overflow: hidden; } .at-lb-k .th { width: 8px; height: 56px; flex: none; } .at-lb-k .th:not(:empty) { width: 40px; } .at-lb-k .th img { width: 40px; height: 56px; object-fit: cover; object-position: 50% 15%; display: block; } .at-lb-k .tx { min-width: 0; } .at-lb-k small { display: block; color: var(--go); } .at-lb-k small:empty { display: none; }
 .at-lb-pad > .at-k { min-height: 56px; }
 @media (max-height: 700px) { .at-lb-pad { height: 176px; } }
+.at-cs-o { padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--rule); } .at-cs-o .at-cs-u { position: static; } .at-cs-o .at-k { justify-content: center; }
+.at-sb .at-k { padding: 4px 10px; }

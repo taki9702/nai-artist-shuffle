@@ -40,7 +40,7 @@ let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 
 let artState = 'none';
 const MARK = new Map();                    // 작가 -> { tag, c: 탭, s: 넘김, f: 즐겨찾기, memo, at }
 let CATS = [], NOTES = [], MIXES = [], D = [];
-const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null };
+const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null };
 const Q = { keys: [], cur: null, items: [], busy: false };
 const urls = new Map();
 
@@ -238,6 +238,11 @@ function setStar(m, { f, fa }) {
   store.markPut(x).catch(fail);
   if (f) queueArt(m.tag); else { store.imageDelete(`art_${m.tag}`).catch(() => {}); dropUrl(`art_${m.tag}`); }
 }
+// 탭째로 켜고 끄기: 무엇을 했는지와 되돌릴 값을 같이 돌려준다
+function starRun(name, tags, on) { const before = starMany(tags, on); return { before, text: `${name}: ${num(before.length)}명 ★ ${on ? '켰어요' : '껐어요'}` }; }
+function starBack(last) { for (const b of last.before) { const m = MARK.get(b.tag); if (m) setStar(m, b); } }
+const mineTags = () => CATS.flatMap((c) => tagsIn(c.id));
+const starOn = (tags) => tags.filter((t) => MARK.get(t)?.f).length;
 // 한꺼번에 넣으면 썸네일을 3장씩 차례로 받아 둔다
 const artQ = [];
 let artBusy = 0;
@@ -268,7 +273,7 @@ export function atlasNav() {
   return h('nav', { class: 'at-nav', 'aria-label': '작가 도감 화면' }, VIEWS.map(([id, label]) => h('button', { type: 'button', class: A.view === id ? 'on' : '', 'aria-current': A.view === id ? 'page' : null,
     onclick: () => go(id) }, label, id === 'mix' && n ? h('b', {}, n) : null)));
 }
-function go(view) { A.view = view; UI.sel = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
+function go(view) { A.view = view; UI.sel = null; UI.star = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
 function redraw() { C.renderBar(); C.renderView(); }
 
 export function viewAtlas() {
@@ -473,14 +478,14 @@ function viewCol() {
   const bottom = UI.make
     ? makePanel((id) => moveSel(id))
     : h('div', { class: 'at-board' },
-      h('div', { class: 'at-info' }, sel
+      UI.star && !sel ? starBar() : h('div', { class: 'at-info' }, sel
         ? [h('span', { class: 'at-name' }, h('b', { class: 'k' }, `${sel.size}명 골랐어요`), h('span', { class: 'at-s' }, '아래 탭을 누르면 옮겨요')),
           btn('at-k sys sm', '조합에 넣기', () => { addArtists([...sel]); UI.sel = null; go('mix'); }, { disabled: !sel.size }),
           btn('at-k sm', '빼기', removeSel, { disabled: !sel.size }),
           btn('at-sq', icon('x'), () => { UI.sel = null; C.renderView(); }, { 'aria-label': '고르기 끝' })]
         : [h('span', { class: 'at-name' }, h('b', { class: 'k' }, A.col === 'shots' ? '뽑은 그림' : catName(A.col)), h('span', { class: 'at-s' }, A.col === 'shots' ? `${num(done)}장` : `${num(n[A.col])}명`)),
           A.col !== 'shots' && n[A.col] ? btn('at-k sm', '고르기', () => { UI.sel = new Set(); C.renderView(); }) : null,
-          CATS.length ? btn('at-k sm', '★ 탭째로', () => openOver('catstar'), { 'aria-label': '탭째로 즐겨찾기 넣고 빼기' }) : null,
+          CATS.length ? btn('at-k sm', '★ 전체', () => { UI.star = {}; C.renderView(); }, { 'aria-label': '내 탭 전부 즐겨찾기 켜고 끄기' }) : null,
           A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '섞기', () => { A.shuf.from = [A.col]; go('shuf'); }) : null]),
       catPad(pick, { cur: sel ? null : A.col, counts: n }),
       h('div', { class: 'at-row five' },
@@ -490,6 +495,18 @@ function viewCol() {
         sel ? btn('at-k', '새 탭', () => { if (sel.size) { UI.make = true; UI.makeText = ''; C.renderView(); } })
           : btn(`at-k sys${A.col === 'shots' ? ' on' : ''}`, [h('span', {}, '그림'), h('small', {}, num(done))], () => pick('shots'), { 'aria-label': '뽑은 그림' })));
   return h('div', { class: 'at' }, top, bottom);
+}
+// 내 탭 전부 즐겨찾기 켜기·끄기. 누른 뒤에는 처음 상태까지 한 번씩 되돌릴 수 있다.
+function starBar() {
+  const tags = mineTags(), on = starOn(tags), past = UI.star.past || [], last = past[past.length - 1];
+  const redo = () => { const at = document.querySelector('.at-grid')?.scrollTop || 0; C.renderView(); const g = document.querySelector('.at-grid'); if (g) g.scrollTop = at; };
+  const run = (v) => { UI.star = { past: [...past, starRun('내 탭 전부', tags, v)] }; redo(); };
+  return h('div', { class: 'at-info at-sb' },
+    h('span', { class: 'at-name' }, h('b', { class: 'k' }, '내 탭 전부'), h('span', { class: 'at-s' }, `★ ${num(on)}/${num(tags.length)}`)),
+    last ? btn('at-k sm', '되돌리기', () => { starBack(last); UI.star = { past: past.slice(0, -1) }; redo(); }, { 'aria-label': `되돌리기: ${last.text}` }) : btn('at-k sm', '탭마다', () => openOver('catstar')),
+    btn('at-k sys sm', '켜기', () => run(true), { disabled: on === tags.length, 'aria-label': '내 탭 전부 즐겨찾기 켜기' }),
+    btn('at-k sys sm', '끄기', () => run(false), { disabled: !on, 'aria-label': '내 탭 전부 즐겨찾기 끄기' }),
+    btn('at-sq', icon('x'), () => { UI.star = null; redo(); }, { 'aria-label': '닫기' }));
 }
 function moreOnScroll(box, total) {
   box.addEventListener('scroll', () => { if (UI.limit < total && box.scrollTop + box.clientHeight > box.scrollHeight - 900) { const at = box.scrollTop; UI.limit += 60; const nb = box.classList.contains('shots') ? shotGrid() : artGrid(); box.replaceWith(nb); nb.scrollTop = at; } }, { passive: true });
@@ -1304,7 +1321,16 @@ function overCat({ id }) {
   const i = CATS.indexOf(c);
   const n = countAll()[id] || 0;
   const move = (d) => { CATS.splice(i, 1); CATS.splice(i + d, 0, c); saveCats(); renderOver(); };
-  return nameSheet('탭 고치기', c.name, (t) => { c.name = t; saveCats(); },
+  const star = h('div', { class: 'at-cs-o' });
+  let last = null;
+  const draw = () => {
+    const tags = tagsIn(id), on = starOn(tags), run = (v) => { last = starRun(c.name, tags, v); draw(); };
+    star.replaceChildren(
+      h('div', { class: 'at-cs-u' }, h('span', {}, last ? last.text : tags.length ? `★ 즐겨찾기 ${num(tags.length)}명 중 ${num(on)}명` : '이 탭에 작가가 없어요'), last?.before.length ? btn('at-k sm', '되돌리기', () => { starBack(last); last = null; draw(); }) : ''),
+      h('div', { class: 'at-row two' }, btn('at-k sys', [icon('star-on', 20), '전부 켜기'], () => run(true), { disabled: on === tags.length }), btn('at-k sys', [icon('star', 20), '전부 끄기'], () => run(false), { disabled: !on })));
+  };
+  draw();
+  const sheet = nameSheet('탭 고치기', c.name, (t) => { c.name = t; saveCats(); },
     h('span', { class: 'at-s lb' }, `${i + 1}번째 자리`),
     h('div', { class: 'at-row two' }, btn('at-k', '앞으로', () => move(-1), { disabled: i <= 0 }), btn('at-k', '뒤로', () => move(1), { disabled: i >= CATS.length - 1 })),
     h('p', { class: 'at-d' }, `탭을 지우면 안에 있던 ${num(n)}명은 다시 안 본 작가가 돼요. 즐겨찾기는 그대로예요.`),
@@ -1317,28 +1343,29 @@ function overCat({ id }) {
       if (A.col === id) A.col = 'star';
       save(); closeOver();
     }, 'at-k ghost tall'));
+  sheet.children[0].after(star);
+  return sheet;
 }
-// 탭째로 즐겨찾기: 탭마다 [넣기]·[빼기], 맨 위는 내 탭 전부. 방금 한 것은 되돌릴 수 있다.
+// 탭째로 즐겨찾기: 탭마다 [켜기]·[끄기], 맨 위는 내 탭 전부. 방금 한 것은 되돌릴 수 있다.
 function overCatStar() {
   const list = h('div', { class: 'at-cs' });
   const bar = h('div', { class: 'at-cs-u' });
   let last = null;
   const run = (name, tags, on) => {
-    const before = starMany(tags, on);
-    last = { before, text: `${name}: ${num(before.length)}명을 ${on ? '넣었어요' : '뺐어요'}` };
+    last = starRun(name, tags, on);
     draw();
   };
   const back = () => {
-    for (const b of last.before) { const m = MARK.get(b.tag); if (m) setStar(m, b); }
+    starBack(last);
     last = null;
     draw();
   };
   const row = (id, name, tags) => {
-    const on = tags.filter((t) => MARK.get(t)?.f).length;
+    const on = starOn(tags);
     return h('div', { class: `at-cs-r${id === A.col ? ' on' : ''}${id ? '' : ' all'}` },
       h('div', { class: 'at-cs-n' }, h('b', {}, name), h('span', { class: 'at-s' }, tags.length ? `${num(tags.length)}명 중 ★ ${num(on)}명` : '작가가 없어요')),
-      btn('at-k', '넣기', () => run(name, tags, true), { disabled: on === tags.length, 'aria-label': `${name} 즐겨찾기에 넣기` }),
-      btn('at-k', '빼기', () => run(name, tags, false), { disabled: !on, 'aria-label': `${name} 즐겨찾기에서 빼기` }));
+      btn('at-k', '켜기', () => run(name, tags, true), { disabled: on === tags.length, 'aria-label': `${name} 즐겨찾기 켜기` }),
+      btn('at-k', '끄기', () => run(name, tags, false), { disabled: !on, 'aria-label': `${name} 즐겨찾기 끄기` }));
   };
   const draw = () => {
     const by = CATS.map((c) => [c.id, c.name, tagsIn(c.id)]);
@@ -1348,7 +1375,7 @@ function overCatStar() {
   draw();
   requestAnimationFrame(() => list.querySelector('.on')?.scrollIntoView({ block: 'nearest' }));
   return h('div', { class: 'at-sheet' }, head('탭째로 즐겨찾기'), bar, list,
-    h('p', { class: 'at-d' }, '빼기를 누르면 따로 ★를 눌러 둔 작가도 같이 빠져요. 탭에 든 작가는 그대로 남아요.'));
+    h('p', { class: 'at-d' }, '끄기를 누르면 따로 ★를 눌러 둔 작가도 같이 꺼져요. 탭에 든 작가는 그대로 남아요.'));
 }
 function overFolder({ kind, name }) {
   return nameSheet('폴더 이름', name, (t) => { for (const x of NOTES) if (x.kind === kind && x.folder === name) x.folder = t; for (const [k] of KINDS) if (k === kind && A.mix.slots[k].folder === name) A.mix.slots[k].folder = t; A.folder[kind] = t; saveNotes(); save(); }, h('p', { class: 'at-d' }, '폴더 안의 노트를 모두 지우거나 옮기면 폴더도 사라져요.'));
