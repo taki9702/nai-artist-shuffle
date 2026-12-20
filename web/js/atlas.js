@@ -32,7 +32,7 @@ const A = {
   view: 'sort', letter: 'A', cursor: {}, scope: 'new', gal: 1,
   col: 'star', kind: 'q', folder: {}, pad: 'q', common: { ...DEF_COMMON },
   mix: { artists: [], mode: 'mix', count: 4, randW: false, slots: newSlots() },
-  shuf: { from: ['star'], lo: 4, hi: 9, wlo: 0.2, whi: 1.6, avg: 0.8, count: 8, folder: '' },
+  shuf: { from: ['star'], lo: 4, hi: 9, wlo: 0.2, whi: 1.6, avg: 0.8, count: 8, folder: '', pane: 'dir' },
   seedV: 0, catOpen: false, labTip: false,
 };
 const DEF_SHUF = { ...A.shuf };
@@ -40,7 +40,7 @@ let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 
 let artState = 'none';
 const MARK = new Map();                    // 작가 -> { tag, c: 탭, s: 넘김, f: 즐겨찾기, memo, at }
 let CATS = [], NOTES = [], MIXES = [], D = [];
-const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null };
+const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null, dir: null, dirN: 24 };
 const Q = { keys: [], cur: null, items: [], busy: false };
 const urls = new Map();
 
@@ -273,7 +273,7 @@ export function atlasNav() {
   return h('nav', { class: 'at-nav', 'aria-label': '작가 도감 화면' }, VIEWS.map(([id, label]) => h('button', { type: 'button', class: A.view === id ? 'on' : '', 'aria-current': A.view === id ? 'page' : null,
     onclick: () => go(id) }, label, id === 'mix' && n ? h('b', {}, n) : null)));
 }
-function go(view) { A.view = view; UI.sel = null; UI.star = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
+function go(view) { A.view = view; UI.sel = null; UI.star = null; UI.dir = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
 function redraw() { C.renderBar(); C.renderView(); }
 
 export function viewAtlas() {
@@ -486,7 +486,7 @@ function viewCol() {
         : [h('span', { class: 'at-name' }, h('b', { class: 'k' }, A.col === 'shots' ? '뽑은 그림' : catName(A.col)), h('span', { class: 'at-s' }, A.col === 'shots' ? `${num(done)}장` : `${num(n[A.col])}명`)),
           A.col !== 'shots' && n[A.col] ? btn('at-k sm', '고르기', () => { UI.sel = new Set(); C.renderView(); }) : null,
           CATS.length ? btn('at-k sm', '★ 전체', () => { UI.star = {}; C.renderView(); }, { 'aria-label': '내 탭 전부 즐겨찾기 켜고 끄기' }) : null,
-          A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '섞기', () => { A.shuf.from = [A.col]; go('shuf'); }) : null]),
+          A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '섞기', () => { A.shuf.from = [A.col]; A.shuf.pane = 'dir'; go('shuf'); }) : null]),
       catPad(pick, { cur: sel ? null : A.col, counts: n }),
       h('div', { class: 'at-row five' },
         btn(`at-k sys${!sel && A.col === 'star' ? ' on' : ''}`, [h('span', {}, '★'), h('small', {}, num(n.star))], () => pick('star'), { 'aria-label': '즐겨찾기' }),
@@ -828,29 +828,80 @@ async function runShuf() {
   if (Date.now() - (UI.ranAt || 0) < 800) return;   // 두 번 눌림 막기
   UI.ranAt = Date.now();
   UI.confirm = 0;
+  if (A.shuf.pane !== 'pic') setPane('pic');
   const seed = fixedSeed() ?? randomSeed();   // 한 묶음은 같은 시드: 그림체 차이만 보이게
   const box = document.querySelector('.at-sh-list'); if (box) box.scrollTop = 0;
   await enqueue(rollStyles(n).map((artists) => { const recipe = { mode: 'mix', artists, notes: {} }; return { recipe, params: compose(recipe), seed, roll: true }; }));
 }
 
+// 화면은 둘: 폴더(무엇을 섞을지 고르기)와 뽑은 그림. 뽑기를 누르면 그림 쪽으로 넘어간다.
 function viewShuf() {
   const root = h('div', { class: 'at at-sh' });
   UI.cells = new Map();
+  UI.covers = new Map();
   drawShuf(root);
   return root;
 }
 const ofCount = (g) => D.reduce((n, x) => n + (x.of === g.id && x.status === 'done' ? 1 : 0), 0);
-function drawShuf(root = document.querySelector('.at-sh')) {
+function setPane(v) { A.shuf.pane = v; UI.confirm = 0; save(); const l = document.querySelector('.at-sh-list, .at-dir'); if (l) l.scrollTop = 0; drawShuf(); }
+function drawShuf(root = document.querySelector('.at-sh'), part = false) {
   if (!root) return;
-  const top = root.querySelector('.at-sh-list')?.scrollTop || 0, left = root.querySelector('.at-sh-src')?.scrollLeft || 0;
-  root.replaceChildren(shufList(), shufBoard());
-  const l = root.querySelector('.at-sh-list'), c = root.querySelector('.at-sh-src');
+  const dir = A.shuf.pane === 'dir';
+  // 뽑는 동안 폴더 화면에서는 숫자와 아래 판만 바꾼다(펼쳐 둔 폴더와 누르던 손가락을 건드리지 않게)
+  if (part && dir && root.querySelector('.at-dir')) { root.querySelector('.at-sh-seg').replaceWith(shufSeg()); root.querySelector('.at-board').replaceWith(shufBoard()); return; }
+  const top = root.querySelector('.at-sh-list, .at-dir')?.scrollTop || 0;
+  root.replaceChildren(shufSeg(), dir ? shufDir() : shufList(), shufBoard());
+  const l = root.querySelector('.at-sh-list, .at-dir');
   if (l) l.scrollTop = top;
-  if (c) c.scrollLeft = left;
+}
+function shufSeg() {
+  const on = shufPlan().on.length, n = D.filter((g) => g.roll).length, dir = A.shuf.pane === 'dir';
+  const seg = (id, label, sub) => btn(`at-sh-t${(id === 'dir') === dir ? ' on' : ''}`, [label, h('small', {}, sub)], () => setPane(id), { 'aria-pressed': (id === 'dir') === dir });
+  return h('div', { class: 'at-sh-seg' }, seg('dir', '폴더', on ? `${on}개 고름` : '고르기'), seg('pic', '뽑은 그림', num(n)));
+}
+// 폴더 카드: 누르면 섞을 것으로 고르고, 화살표를 누르면 그 자리에서 펼쳐 안의 작가를 본다.
+function shufDir() {
+  const { src, total } = shufPlan(), from = A.shuf.from;
+  const put = (v) => { A.shuf.from = v; UI.confirm = 0; save(); drawShuf(); };
+  const box = h('div', { class: 'at-dir' });
+  if (!src.length) return h('div', { class: 'at-msg' }, h('b', {}, '작가를 무작위로 섞어 작태만 뽑아요'), h('span', { class: 'at-d' }, '★이나 내 탭에 담은 작가가 여기에 폴더로 나와요.'));
+  const mine = src.filter((x) => CATS.some((c) => c.id === x[0])).map((x) => x[0]);
+  const mineOn = mine.length && mine.every((id) => from.includes(id));
+  box.append(h('div', { class: 'at-dir-h' }, h('span', {}, total ? `고른 폴더에 ${num(total)}명` : '섞을 폴더를 눌러 고르세요'),
+    mine.length > 1 ? btn('at-k sm', mineOn ? '내 탭 모두 빼기' : '내 탭 모두 고르기', () => put(mineOn ? from.filter((x) => !mine.includes(x)) : [...new Set([...from, ...mine])])) : null));
+  const grid = h('div', { class: 'at-dir-g' });
+  src.forEach(([id, name, l], i) => {
+    const on = from.includes(id), open = UI.dir === id;
+    const flip = () => { UI.dir = open ? null : id; UI.dirN = 24; drawShuf(); if (!open) requestAnimationFrame(() => document.querySelector('.at-dir-c.open')?.scrollIntoView({ block: 'start' })); };
+    grid.append(h('div', { class: `at-dir-c${on ? ' on' : ''}${open ? ' open' : ''}` },
+      btn('at-dir-m', [cover(id, l), h('span', { class: 'at-dir-n' }, h('b', { class: 'cl2' }, name), h('small', {}, `${num(l.length)}명`)), on ? h('i', {}, icon('ok', 20)) : null], () => put(on ? from.filter((x) => x !== id) : [...from, id]), { 'aria-pressed': on, 'aria-label': `${name} ${l.length}명 ${on ? '빼기' : '고르기'}` }),
+      btn('at-dir-x', [icon(open ? 'up' : 'down', 18), open ? '접기' : '펼치기'], flip, { 'aria-expanded': open, 'aria-label': `${name} ${open ? '접기' : '펼치기'}` })));
+    const last = i === src.length - 1, row = src.slice(i - (i % 2), i + 1).find((x) => x[0] === UI.dir);
+    if ((i % 2 || last) && row) grid.append(dirOpen(row));
+  });
+  box.append(grid);
+  return box;
+}
+// 앞의 작가 셋을 표지로. 고를 때마다 다시 불러오지 않게 만들어 둔 것을 쓴다.
+function cover(id, l) {
+  const key = l.slice(0, 3).join('|'), had = UI.covers.get(id);
+  if (had?.key === key) return had.el;
+  const el = h('span', { class: 'at-dir-p' }, l.slice(0, 3).map((t) => artImg(t)));
+  UI.covers.set(id, { key, el });
+  return el;
+}
+function dirOpen([id, , l]) {
+  const key = `${l.length}|${l[0]}|${UI.dirN}`, had = UI.covers.get(`open:${id}`);
+  if (had?.key === key) return had.el;
+  const rest = l.length - UI.dirN;
+  const el = h('div', { class: 'at-dir-o' }, h('div', { class: 'at-dir-l' }, l.slice(0, UI.dirN).map((tag) => btn('at-cell', [artImg(tag), h('span', { class: 'at-cap' }, tag)], () => openOver('artist', { tag, list: l })))),
+    rest > 0 ? btn('at-k tall', `${num(Math.min(60, rest))}명 더 보기 (남은 ${num(rest)}명)`, () => { UI.dirN += 60; drawShuf(); }) : null);
+  UI.covers.set(`open:${id}`, { key, el });
+  return el;
 }
 function shufList() {
   const all = D.filter((g) => g.roll);
-  if (!all.length) return h('div', { class: 'at-msg' }, h('b', {}, '작가를 무작위로 섞어 작태만 뽑아요'), h('span', { class: 'at-d' }, '마음에 드는 그림을 누르면 퀄리티 노트를 같은 시드로 대 볼 수 있어요.'));
+  if (!all.length) return h('div', { class: 'at-msg' }, h('b', {}, '아직 뽑은 작태가 없어요'), h('span', { class: 'at-d' }, '폴더를 고르고 뽑으면 여기에 나와요. 마음에 드는 그림을 누르면 퀄리티 노트를 같은 시드로 대 볼 수 있어요.'));
   const box = h('div', { class: 'at-sh-list' });
   const shown = all.slice(0, UI.limit);
   let last = 0, grid;
@@ -888,8 +939,7 @@ function shufBoard() {
   const set = (v) => { s.count = Math.max(1, Math.round(v) || 1); UI.confirm = 0; save(); drawShuf(); };
   const range = (a, b) => (a === b ? `${a}` : `${a}~${b}`);
   return h('div', { class: 'at-board' },
-    h('div', { class: 'at-fold one at-sh-src', role: 'group', 'aria-label': '섞을 작가' }, p.src.map(([id, name, l]) => { const on = s.from.includes(id); return btn(`at-chip${on ? ' on' : ''}`, `${name} ${num(l.length)}`, () => { s.from = on ? s.from.filter((x) => x !== id) : [...s.from, id]; UI.confirm = 0; save(); drawShuf(); }, { 'aria-pressed': on }); })),
-    btn('at-k at-sh-set', [h('span', {}, p.total ? `한 장에 ${range(p.lo, p.hi)}명 · 가중치 ${s.wlo.toFixed(1)}~${s.whi.toFixed(1)}` : '위에서 섞을 탭을 골라 주세요'), h('small', {}, p.total ? `후보 ${num(p.total)}명` : '', icon('sliders', 18))], () => openOver('shufset'), { 'aria-label': '인원과 가중치 바꾸기' }),
+    btn('at-k at-sh-set', [h('span', {}, p.total ? `한 장에 ${range(p.lo, p.hi)}명 · 가중치 ${s.wlo.toFixed(1)}~${s.whi.toFixed(1)}` : '섞을 폴더를 골라 주세요'), h('small', {}, p.total ? `후보 ${num(p.total)}명` : '', icon('sliders', 18))], () => openOver('shufset'), { 'aria-label': '인원과 가중치 바꾸기' }),
     QUAL.test(A.common.base) ? btn('at-k dash', '공통 프롬프트에 퀄리티 태그가 있어요. 눌러서 고치기', () => openOver('common')) : null,
     h('div', { class: 'at-run in' },
       h('div', { class: 'at-cnt' }, btn('at-sq', icon('minus'), () => set(s.count - 1), { 'aria-label': '덜', disabled: s.count <= 1 }),
@@ -912,7 +962,7 @@ function overShufSet() {
   const p = shufPlan(), one = (v) => v.toFixed(1), man = (v) => `${v}명`;
   return h('div', { class: 'at-sheet' }, head('섞기 설정'),
     h('span', { class: 'at-s lb' }, '한 장에 섞을 작가'), row('lo', '적어도', 1, 1, 20, man), row('hi', '많아도', 1, 1, 20, man),
-    p.total && p.total < Math.max(s.lo, s.hi) ? h('p', { class: 'at-d' }, `지금 고른 탭에 ${p.total}명뿐이라 ${p.lo === p.hi ? p.lo : `${p.lo}~${p.hi}`}명씩 섞어요.`) : null,
+    p.total && p.total < Math.max(s.lo, s.hi) ? h('p', { class: 'at-d' }, `지금 고른 폴더에 ${p.total}명뿐이라 ${p.lo === p.hi ? p.lo : `${p.lo}~${p.hi}`}명씩 섞어요.`) : null,
     h('span', { class: 'at-s lb' }, '가중치'), row('wlo', '가장 낮게', 0.1, 0.1, 3, one), row('whi', '가장 높게', 0.1, 0.1, 3, one), row('avg', '평균', 0.1, 0.1, 3, one),
     h('p', { class: 'at-d' }, '작가·인원·가중치·순서는 장마다 무작위예요. 평균만 맞춰서 전부 약하거나 전부 센 작태를 막아요.'),
     btn('at-k tall', '공통 프롬프트 · 크기 · 시드', () => openOver('common', { back: { kind: 'shufset' } })),
@@ -1067,6 +1117,7 @@ function setQ(q) {
 }
 // 작가 셔플의 그림체를 가져와 작태만 한 장 뽑고 비교를 연다. 셔플 그림에는 퀄리티가 섞여 있어 원본으로 쓸 수 없다.
 export async function atlasTry(list, seed) {
+  A.shuf.pane = 'pic';
   go('shuf');
   const artists = list.map((a) => { const t = a.name.replace(/_/g, ' '); return { name: IDX.has(t) ? t : a.name, w: a.w }; });
   const recipe = { mode: 'mix', artists, notes: {} };
@@ -1208,7 +1259,7 @@ async function finishOne(g, blob) {
   } catch { /* 썸네일이 없으면 원본을 쓴다 */ }
   g.imgId = g.id; g.status = 'done'; g.error = '';
 }
-function changed() { if (C.app() === 'atlas' && UI.over?.kind === 'lab') { paintLab(); return; } if (C.app() === 'atlas' && !UI.over) { if (A.view === 'shuf') { if (!document.activeElement?.closest?.('.at-sh input')) drawShuf(); return; } if (A.view === 'mix') { if (document.activeElement?.closest?.('.at-mix input')) return; drawMix(); } else if (A.view === 'col' && A.col === 'shots') C.renderView(); } }
+function changed() { if (C.app() === 'atlas' && UI.over?.kind === 'lab') { paintLab(); return; } if (C.app() === 'atlas' && !UI.over) { if (A.view === 'shuf') { if (!document.activeElement?.closest?.('.at-sh input')) drawShuf(undefined, true); return; } if (A.view === 'mix') { if (document.activeElement?.closest?.('.at-mix input')) return; drawMix(); } else if (A.view === 'col' && A.col === 'shots') C.renderView(); } }
 async function local() {
   Q.busy = true;
   while (Q.items.length) {
@@ -1494,6 +1545,7 @@ function overShot({ id }) {
 
 export function atlasBack() {
   if (UI.over) { closeOver(); return true; }
+  if (A.view === 'shuf' && UI.dir) { UI.dir = null; drawShuf(); return true; }
   if (UI.make) { UI.make = false; C.renderView(); return true; }
   if (UI.sel) { UI.sel = null; C.renderView(); return true; }
   if (UI.open) { UI.open = null; C.renderView(); return true; }
