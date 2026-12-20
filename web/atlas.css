@@ -208,3 +208,8 @@ html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); b
 /* 비교: 노트는 평소 한 줄(그림이 화면 너비를 채운다), 펼치면 두 줄씩 */
 .at-lb-f { display: flex; gap: 4px; } .at-lb-f > .at-fold { flex: 1; min-width: 0; } .at-lb-f .at-fb { height: 44px; width: 52px; } .at-lb-f .at-fb small { font-size: 12px; line-height: 14px; }
 .at-lb-pad.row { display: flex; height: 56px; overflow: auto hidden; overscroll-behavior-x: contain; } .at-lb-pad.row > .at-k { flex: none; height: 56px; max-width: 168px; } .at-lb-pad.row > .at-k:not(.at-lb-k) { white-space: nowrap; }
+/* 탭 창에서 그림 펼쳐 하나씩 ★: 펼친 동안은 이름·자리 같은 나머지를 감추고 인원 줄을 위에 붙여 둔다 */
+.at-cs-o > .tall { margin-top: 4px; width: 100%; gap: 8px; } .at-cs-o .at-k[hidden] { display: none; }
+.at-sheet.open > :not(.at-oh, .at-cs-o, .at-cs-p, .at-cs-m) { display: none; } .at-sheet.open .at-cs-o { position: sticky; top: 56px; z-index: 3; background: var(--bg); }
+.at-cs-p { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 4px; } .at-cs-p:empty, .at-cs-m:empty { display: none; }
+.at-cs-s { position: absolute; right: 4px; top: 4px; width: 34px; height: 34px; border-radius: 17px; background: var(--bg); display: grid; place-items: center; z-index: 2; pointer-events: none; }

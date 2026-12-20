@@ -1441,20 +1441,53 @@ const nameSheet = (title, value, onSave, ...more) => {
   const input = h('input', { type: 'text', class: 'at-in', value, maxlength: 40 });
   return h('div', { class: 'at-sheet' }, head(title), input, btn('at-k go tall', '이름 바꾸기', () => { const t = input.value.trim(); if (t) { onSave(t); closeOver(); } }), more);
 };
-function overCat({ id }) {
+function overCat(o) {
+  const { id } = o;
   const c = CATS.find((x) => x.id === id);
   const i = CATS.indexOf(c);
   const n = countAll()[id] || 0;
   const move = (d) => { CATS.splice(i, 1); CATS.splice(i + d, 0, c); saveCats(); renderOver(); };
   const star = h('div', { class: 'at-cs-o' });
   let last = null;
+  const tags = tagsIn(id), cells = new Map();
+  const line = h('span', {}), undo = btn('at-k sm', '되돌리기', () => { starBack(last); last = null; draw(); });
+  const onB = btn('at-k sys', [icon('star-on', 20), '전부 켜기'], () => run(true)), offB = btn('at-k sys', [icon('star', 20), '전부 끄기'], () => run(false));
+  const run = (v) => { last = starRun(c.name, tags, v); draw(); };
+  // 그림은 그대로 두고 ★ 표시만 바꾼다(깜빡이거나 자리가 밀리지 않게)
+  const mark = (tag) => { const b = cells.get(tag), f = Boolean(MARK.get(tag)?.f); b.classList.toggle('on', f); b.setAttribute('aria-pressed', f); b.querySelector('i').replaceChildren(icon(f ? 'star-on' : 'star', 22)); };
   const draw = () => {
-    const tags = tagsIn(id), on = starOn(tags), run = (v) => { last = starRun(c.name, tags, v); draw(); };
-    star.replaceChildren(
-      h('div', { class: 'at-cs-u' }, h('span', {}, last ? last.text : tags.length ? `★ 즐겨찾기 ${num(tags.length)}명 중 ${num(on)}명` : '이 탭에 작가가 없어요'), last?.before.length ? btn('at-k sm', '되돌리기', () => { starBack(last); last = null; draw(); }) : ''),
-      h('div', { class: 'at-row two' }, btn('at-k sys', [icon('star-on', 20), '전부 켜기'], () => run(true), { disabled: on === tags.length }), btn('at-k sys', [icon('star', 20), '전부 끄기'], () => run(false), { disabled: !on })));
+    const on = starOn(tags);
+    line.textContent = last ? last.text : tags.length ? `★ 즐겨찾기 ${num(tags.length)}명 중 ${num(on)}명` : '이 탭에 작가가 없어요';
+    undo.hidden = !last?.before.length;
+    onB.disabled = on === tags.length; offB.disabled = !on;
+    cells.forEach((b, tag) => mark(tag));
   };
-  draw();
+  // 펼치면 안의 작가를 그림으로: 누르면 ★ 하나씩, 꾹 누르면 크게
+  const pics = h('div', { class: 'at-cs-p' }), rest = h('div', { class: 'at-cs-m' });
+  const openB = btn('at-k tall', '', () => { o.open = !o.open; o.n = 60; o.top = 0; show(); });
+  const root = document.getElementById('atlas-over');
+  const cell = (tag) => {
+    const b = hold(btn('at-cell', [artImg(tag), h('i', { class: 'at-cs-s' }), h('span', { class: 'at-cap' }, tag)], () => { const m = MARK.get(tag); if (!m) return; setStar(m, m.f ? {} : { f: 1, fa: Date.now() }); last = null; draw(); }, { 'aria-label': `${tag} 즐겨찾기` }),
+      () => { o.top = root.scrollTop; openOver('artist', { tag, list: tags, back: o }); });
+    cells.set(tag, b);
+    return b;
+  };
+  const show = () => {
+    openB.replaceChildren(icon(o.open ? 'up' : 'down', 18), h('span', {}, o.open ? '그림 접기' : '그림 펼쳐서 하나씩 고르기'));
+    openB.setAttribute('aria-expanded', Boolean(o.open));
+    openB.hidden = !tags.length;
+    sheet.classList.toggle('open', Boolean(o.open));
+    cells.clear();
+    if (!o.open) { pics.replaceChildren(); rest.replaceChildren(); draw(); return; }
+    pics.replaceChildren(...tags.slice(0, o.n).map(cell));
+    more();
+    draw();
+  };
+  const more = () => {
+    const left = tags.length - o.n;
+    rest.replaceChildren(left > 0 ? btn('at-k tall', `${num(Math.min(60, left))}명 더 보기 (남은 ${num(left)}명)`, () => { const add = tags.slice(o.n, o.n + 60); o.n += 60; pics.append(...add.map(cell)); more(); draw(); }) : '');
+  };
+  star.append(h('div', { class: 'at-cs-u' }, line, undo), h('div', { class: 'at-row two' }, onB, offB), openB);
   const sheet = nameSheet('탭 고치기', c.name, (t) => { c.name = t; saveCats(); },
     h('span', { class: 'at-s lb' }, `${i + 1}번째 자리`),
     h('div', { class: 'at-row two' }, btn('at-k', '앞으로', () => move(-1), { disabled: i <= 0 }), btn('at-k', '뒤로', () => move(1), { disabled: i >= CATS.length - 1 })),
@@ -1468,7 +1501,9 @@ function overCat({ id }) {
       if (A.col === id) A.col = 'star';
       save(); closeOver();
     }, 'at-k ghost tall'));
-  sheet.children[0].after(star);
+  sheet.children[0].after(star, pics, rest);
+  show();
+  if (o.top) requestAnimationFrame(() => { root.scrollTop = o.top; });
   return sheet;
 }
 // 탭째로 즐겨찾기: 탭마다 [켜기]·[끄기], 맨 위는 내 탭 전부. 방금 한 것은 되돌릴 수 있다.
