@@ -159,3 +159,27 @@ html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); b
 .at-cs-u { position: sticky; top: 56px; z-index: 2; background: var(--bg); min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 8px; } .at-cs-u > span { min-width: 0; overflow-wrap: anywhere; } .at-cs-u .at-k { flex: none; }
 .at-cs-r { display: flex; align-items: center; gap: 4px; padding: 8px 0; border-top: 1px solid var(--rule); scroll-margin: 110px 0 16px; } .at-cs-r .at-k { flex: none; width: 64px; justify-content: center; text-align: center; padding: 4px; }
 .at-cs-n { flex: 1; min-width: 0; padding-right: 8px; } .at-cs-n b { display: block; font-size: 17px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; } .at-cs-r.on .at-cs-n b { color: var(--go); }
+
+/* 섞기 */
+@media (max-width: 430px) { html[data-app=atlas] .appbar-title { display: none; } .at-nav { flex: 1; justify-content: space-around; } }
+.at-sh-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 12px; overscroll-behavior: contain; }
+.at-sh-h { padding: 10px 12px 6px; }
+.at-sh-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; align-items: start; }
+.at-sh-c { width: 100%; border: 0; padding: 0; background: var(--key); color: var(--sub); position: relative; overflow: hidden; font-size: 15px; display: grid; place-items: center; }
+.at-sh-c img { width: 100%; height: 100%; object-fit: cover; display: block; position: absolute; inset: 0; }
+.at-sh-c.s-run { background: var(--on); color: var(--go); } .at-sh-c.s-fail, .at-sh-c.s-stop { color: #f0a59c; }
+.at-sh-n { position: absolute; right: 6px; bottom: 6px; background: var(--bg); color: var(--go); border-radius: 4px; padding: 3px 8px; font-size: 14px; line-height: 18px; font-weight: 700; }
+.at-sh .at-board { padding-top: 8px; } .at-sh-src { display: flex; gap: 4px; }
+.at-sh-set { min-height: 48px; } .at-sh-set small { display: flex; align-items: center; gap: 8px; } .at-run.in { padding: 0; }
+.at-st { display: grid; grid-template-columns: 1fr 56px 64px 56px; gap: 4px; align-items: center; } .at-st b { font-size: 17px; font-weight: 600; } .at-st > span { text-align: center; font-size: 20px; font-weight: 700; } .at-st .at-k { justify-content: center; }
+
+/* 같은 시드 비교 */
+.at-lab { height: 100%; max-width: 620px; margin: 0 auto; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top, 0px); }
+.at-lab button { font-family: inherit; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+.at-lab .at-oh { margin: 0; padding: 0 8px 0 4px; flex: none; } .at-lab .at-board { padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+.at-lb-t { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); background: var(--go); color: var(--ink); border-radius: 4px; padding: 4px 10px; font-size: 15px; line-height: 20px; font-weight: 700; pointer-events: none; } .at-lb-t.raw { background: var(--tx); color: var(--bg); } .at-lb-t[hidden] { display: none; }
+.at-lb-p { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; justify-content: center; pointer-events: none; } .at-lb-p > span { background: var(--bg); color: var(--tx); border-radius: 6px; padding: 8px 12px; font-size: 14px; line-height: 20px; min-width: 0; align-self: center; } .at-lb-p .hint { color: var(--sub); padding: 4px 10px; font-size: 13px; line-height: 18px; } .at-lb-p .at-k { pointer-events: auto; margin-left: 4px; }
+.at-lb-pad { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; grid-auto-rows: 56px; height: 236px; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
+.at-lb-k { padding: 0 8px 0 0; gap: 8px; justify-content: flex-start; overflow: hidden; } .at-lb-k .th { width: 8px; height: 56px; flex: none; } .at-lb-k .th:not(:empty) { width: 40px; } .at-lb-k .th img { width: 40px; height: 56px; object-fit: cover; object-position: 50% 15%; display: block; } .at-lb-k .tx { min-width: 0; } .at-lb-k small { display: block; color: var(--go); } .at-lb-k small:empty { display: none; }
+.at-lb-pad > .at-k { min-height: 56px; }
+@media (max-height: 700px) { .at-lb-pad { height: 176px; } }

@@ -154,6 +154,7 @@ public class ScreenAwakePlugin extends Plugin {
 
     // ---------------------------------------------------------------- 생성 서비스 (화면이 멈춰도 계속 뽑는다)
     // jobs: [{key, body}] body는 NovelAI에 보낼 JSON 문자열. 대기열 파일에 덧붙이고 서비스를 깨운다.
+    // front=true면 지금 뽑는 그림과 먼저 온 앞자리 예약 바로 뒤에 넣는다 (대기열은 키로 지우므로 자리가 바뀌어도 된다).
     @PluginMethod
     public void genEnqueue(PluginCall call) {
         Context ctx = getContext();
@@ -161,6 +162,7 @@ public class ScreenAwakePlugin extends Plugin {
         try {
             String apiKey = call.getString("apiKey", "");
             JSArray jobs = call.getArray("jobs");
+            boolean front = Boolean.TRUE.equals(call.getBoolean("front", false));
             if (jobs == null || jobs.length() == 0) { call.resolve(); return; }
             synchronized (GenerationService.LOCK) {
                 JSONArray q = GenerationService.readArr(GenerationService.queueFile(ctx));
@@ -170,6 +172,17 @@ public class ScreenAwakePlugin extends Plugin {
                     GenerationService.done = 0;
                     GenerationService.total = q.length();
                 }
+                JSONArray back = new JSONArray();
+                if (front) {
+                    JSONArray head = new JSONArray();
+                    boolean lead = true;
+                    for (int i = 0; i < q.length(); i++) {
+                        JSONObject o = q.getJSONObject(i);
+                        if (!o.optString("key").equals(GenerationService.current) && !o.optBoolean("front", false)) lead = false;
+                        if (lead) head.put(o); else back.put(o);
+                    }
+                    q = head;
+                }
                 for (int i = 0; i < jobs.length(); i++) {
                     JSONObject j = jobs.getJSONObject(i);
                     // 도구 작업은 url·parts(멀티파트 그림 파일)·inline·alt·tool 필드를 더 가진다
@@ -177,8 +190,10 @@ public class ScreenAwakePlugin extends Plugin {
                     o.put("key", j.getString("key"));
                     o.put("body", j.getString("body"));
                     o.put("apiKey", apiKey);
+                    if (front) o.put("front", true);
                     q.put(o);
                 }
+                for (int i = 0; i < back.length(); i++) q.put(back.getJSONObject(i));
                 GenerationService.total += jobs.length();
                 GenerationService.writeText(GenerationService.queueFile(ctx), q.toString());
                 if (!GenerationService.running) { GenerationService.running = true; start = true; }

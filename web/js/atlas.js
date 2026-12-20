@@ -2,10 +2,11 @@
 // - 분류: 작가 한 명의 예시 그림을 크게 보고 열외 · 비호 · 내 탭으로 한 번에 나눈다.
 // - 모음: 탭마다 작가 썸네일, 여러 명 골라 옮기기·조합에 넣기, 도감에서 뽑은 그림.
 // - 노트: 퀄리티·캐릭터·의상·사물·배경·동작. 상황 뽑기의 프롬프트·노트와 따로 논다.
+// - 섞기: ★·내 탭의 작가를 인원·가중치·순서까지 무작위로 섞어 작태만 뽑고, 고른 작태에 퀄리티 노트를 같은 시드로 대 본다.
 // - 조합: 작가 + 노트를 눌러 고르고 바로 뽑는다. 칸마다 무작위로 둘 수 있다.
 // 작가 예시 그림은 nax.moe(NovelAI Tag Experiments by Zelest, CC BY 4.0)에서 화면에 보이는 것만 불러온다.
 import * as store from './store.js';
-import { artistLine } from './shuffle.js';
+import { artistLine, parse, shuffleWeights } from './shuffle.js';
 import { seedNotes, SEED_VERSION, MIX_POOL } from './atlas-seed.js';
 import {
   SCENE_MODELS, SCENE_SIZES, SCENE_SAMPLERS, RETRY_DELAYS, AUTH_STATUSES, MAX_SEED,
@@ -31,13 +32,15 @@ const A = {
   view: 'sort', letter: 'A', cursor: {}, scope: 'new', gal: 1,
   col: 'star', kind: 'q', folder: {}, pad: 'q', common: { ...DEF_COMMON },
   mix: { artists: [], mode: 'mix', count: 4, randW: false, slots: newSlots() },
-  seedV: 0, catOpen: false,
+  shuf: { from: ['star'], lo: 4, hi: 9, wlo: 0.2, whi: 1.6, avg: 0.8, count: 8, folder: '' },
+  seedV: 0, catOpen: false, labTip: false,
 };
+const DEF_SHUF = { ...A.shuf };
 let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 수]
 let artState = 'none';
 const MARK = new Map();                    // 작가 -> { tag, c: 탭, s: 넘김, f: 즐겨찾기, memo, at }
 let CATS = [], NOTES = [], MIXES = [], D = [];
-const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false };
+const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null };
 const Q = { keys: [], cur: null, items: [], busy: false };
 const urls = new Map();
 
@@ -46,7 +49,7 @@ function save() {
   clearTimeout(saveT);
   saveT = setTimeout(() => {
     const o = {};
-    for (const k of ['view', 'letter', 'cursor', 'scope', 'gal', 'col', 'kind', 'folder', 'pad', 'common', 'mix', 'seedV', 'catOpen']) o[k] = A[k];
+    for (const k of ['view', 'letter', 'cursor', 'scope', 'gal', 'col', 'kind', 'folder', 'pad', 'common', 'mix', 'shuf', 'seedV', 'catOpen', 'labTip']) o[k] = A[k];
     store.kvSet('atlas', JSON.parse(JSON.stringify(o))).catch(() => {});
   }, 250);
 }
@@ -71,6 +74,7 @@ export async function loadAtlas() {
   if (a && typeof a === 'object') {
     Object.assign(A, a);
     A.common = { ...DEF_COMMON, ...(a.common || {}) };
+    A.shuf = { ...DEF_SHUF, ...(a.shuf || {}) };
     A.mix = { artists: [], mode: 'mix', count: 4, randW: false, ...(a.mix || {}), slots: { ...newSlots(), ...(a.mix?.slots || {}) } };
   }
   CATS = Array.isArray(cats) ? cats : [];
@@ -258,7 +262,7 @@ function makeCat(name) {
 }
 
 // ---------------------------------------------------------------- 위쪽 메뉴
-const VIEWS = [['sort', '분류'], ['col', '모음'], ['note', '노트'], ['mix', '조합']];
+const VIEWS = [['sort', '분류'], ['col', '모음'], ['shuf', '섞기'], ['note', '노트'], ['mix', '조합']];
 export function atlasNav() {
   const n = A.mix.artists.length + KINDS.filter(([k]) => slotOn(k)).length;
   return h('nav', { class: 'at-nav', 'aria-label': '작가 도감 화면' }, VIEWS.map(([id, label]) => h('button', { type: 'button', class: A.view === id ? 'on' : '', 'aria-current': A.view === id ? 'page' : null,
@@ -273,7 +277,7 @@ export function viewAtlas() {
     return h('div', { class: 'at' }, h('div', { class: 'at-msg' }, artState === 'fail' ? h('b', {}, '작가 목록을 읽지 못했어요') : h('b', {}, '작가 목록을 여는 중이에요'),
       artState === 'fail' ? btn('at-k sys', '다시 열기', () => { artState = 'none'; C.renderView(); }) : null));
   }
-  return { sort: viewSort, col: viewCol, note: viewNote, mix: viewMix }[A.view]();
+  return { sort: viewSort, col: viewCol, shuf: viewShuf, note: viewNote, mix: viewMix }[A.view]();
 }
 
 // 내 탭: 평소에는 한 줄이라 옆으로 밀어 본다(그림이 크게 남는다). 화살표를 누르면 전부 펼쳐지고, 다시 누르면 접힌다.
@@ -383,6 +387,10 @@ function stage(tag) {
   set();
   if (gs.length > 1) box.append(h('span', { class: 'at-gal' }, gs.map(([b]) => h('i', { class: b === g[0] ? 'on' : '' })), g[2]));
   // 누르면 다른 예시, 왼쪽으로 밀면 넘김, 오른쪽으로 밀면 이전, 꾹 누르면 확대
+  touchPic(box, img, { next: skip, prev, tap: () => { if (gs.length > 1) { A.gal = gs[(gs.findIndex(([b]) => b === g[0]) + 1) % gs.length][0]; save(); drawSort(); } } });
+  return box;
+}
+function touchPic(box, img, { tap, next, prev: back }) {
   let x = 0, y = 0, t, zoom = false, moved = false;
   box.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
@@ -398,13 +406,12 @@ function stage(tag) {
     if (zoom) { img.classList.remove('zoom'); zoom = false; return; }
     if (e.type !== 'pointerup' || e.target.closest('button')) return;
     const dx = e.clientX - x, dy = e.clientY - y;
-    if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx < 0) skip(); else prev(); return; }
-    if (!moved && gs.length > 1) { A.gal = gs[(gs.findIndex(([b]) => b === g[0]) + 1) % gs.length][0]; save(); drawSort(); }
+    if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx < 0) next(); else back(); return; }
+    if (!moved) tap();
   };
   box.addEventListener('pointerup', end);
   box.addEventListener('pointercancel', end);
   box.addEventListener('contextmenu', (e) => e.preventDefault());
-  return box;
 }
 function prev() {
   const l = BYL[A.letter];
@@ -474,7 +481,7 @@ function viewCol() {
         : [h('span', { class: 'at-name' }, h('b', { class: 'k' }, A.col === 'shots' ? '뽑은 그림' : catName(A.col)), h('span', { class: 'at-s' }, A.col === 'shots' ? `${num(done)}장` : `${num(n[A.col])}명`)),
           A.col !== 'shots' && n[A.col] ? btn('at-k sm', '고르기', () => { UI.sel = new Set(); C.renderView(); }) : null,
           CATS.length ? btn('at-k sm', '★ 탭째로', () => openOver('catstar'), { 'aria-label': '탭째로 즐겨찾기 넣고 빼기' }) : null,
-          A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '섞기', () => { addGroup(A.col, UI.addN); go('mix'); }) : null]),
+          A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '섞기', () => { A.shuf.from = [A.col]; go('shuf'); }) : null]),
       catPad(pick, { cur: sel ? null : A.col, counts: n }),
       h('div', { class: 'at-row five' },
         btn(`at-k sys${!sel && A.col === 'star' ? ' on' : ''}`, [h('span', {}, '★'), h('small', {}, num(n.star))], () => pick('star'), { 'aria-label': '즐겨찾기' }),
@@ -618,8 +625,8 @@ function drawMix(root = document.querySelector('.at-mix')) {
 const refreshMix = () => { save(); C.renderBar(); drawMix(); };
 
 function strip() {
-  const list = D.slice(0, 40);
-  const sel = D.find((g) => g.id === UI.shot) || list.find((g) => g.status === 'done');
+  const list = D.filter((g) => !g.roll && !g.of).slice(0, 40);
+  const sel = list.find((g) => g.id === UI.shot) || list.find((g) => g.status === 'done');
   if (!list.length) {
     return h('div', { class: 'at-strip empty' }, h('b', {}, '작가와 노트를 고르고 뽑아요'), h('span', { class: 'at-s' }, '칸을 누르면 아래에서 고를 수 있어요'));
   }
@@ -731,7 +738,7 @@ function padAdd() {
     const src = [['star', n.star], ...CATS.map((c) => [c.id, n[c.id]])].filter(([, c]) => c);
     res.replaceChildren(
       ...src.map(([id, c]) => btn('at-k', [h('span', { class: 'cl2' }, id === 'star' ? '★ 즐겨찾기' : catName(id)), h('small', {}, `${num(c)}명`)], () => { addGroup(id, UI.addN); A.pad = 'art'; UI.artSel = A.mix.artists.length - 1; refreshMix(); })),
-      ...MIXES.map((x) => hold(btn('at-k dash', [h('span', { class: 'cl2' }, x.name), h('small', {}, `${x.artists.length}명`)], () => { A.mix.artists = JSON.parse(JSON.stringify(x.artists)); A.mix.mode = 'mix'; A.mix.randW = false; refreshMix(); C.toast('저장한 작가 조합을 불러왔어요', 'ok'); }), () => openOver('mixname', { id: x.id }))),
+      ...MIXES.map((x) => hold(btn('at-k dash', [h('span', { class: 'cl2' }, x.name), h('small', {}, x.q?.name ? `${x.artists.length}명+노트` : `${x.artists.length}명`)], () => { A.mix.artists = JSON.parse(JSON.stringify(x.artists)); A.mix.mode = 'mix'; A.mix.randW = false; if (x.q) setQ(x.q); refreshMix(); C.toast(`저장한 ${x.q?.name ? `작태와 ${x.q.name} 노트` : '작가 조합'}${x.q?.name ? '를' : '을'} 불러왔어요`, 'ok'); }), () => openOver('mixname', { id: x.id }))),
       ...(src.length || MIXES.length ? [] : [h('p', { class: 'at-s pad' }, '아직 분류한 작가가 없어요. 이름으로 찾거나 분류부터 해 주세요.')]));
   };
   draw();
@@ -743,6 +750,311 @@ function searchArt(q, max) {
   const a = [], b = [];
   for (const r of ART) { const t = r[0].toLowerCase(); if (t.startsWith(q)) a.push(r[0]); else if (t.includes(q)) b.push(r[0]); if (a.length >= max) break; }
   return [...a, ...b].slice(0, max);
+}
+
+// ================================================================ 섞기: 작태만 뽑아 고르고, 퀄리티 노트를 같은 시드로 대 본다
+const QUAL = /masterpiece|best quality|amazing quality|aesthetic|absurdres/i;
+const r1 = (x) => Math.round(x * 10) / 10;
+const barred = (t) => { const c = MARK.get(t)?.c; return c === 'lack' || c === 'hate'; };
+// 작가 셔플 프롬프트에 든 작가 (도감의 이름과 맞춘다)
+function shuffleNames() {
+  const out = [];
+  for (const s of parse(C.defaults().prompt)) if (s.art) { const t = s.name.replace(/_/g, ' '); out.push(IDX.has(t) ? t : s.name); }
+  return [...new Set(out)];
+}
+// 재료: [id, 이름, 작가들] — 열외·비호는 ★여도 뺀다. 빈 탭은 나오지 않는다.
+function sources() {
+  return [['star', '★ 즐겨찾기', tagsIn('star')], ...CATS.map((c) => [c.id, c.name, tagsIn(c.id)]), ['shuffle', '셔플 프롬프트', shuffleNames()]]
+    .map(([id, name, l]) => [id, name, l.filter((t) => !barred(t))]).filter((x) => x[2].length);
+}
+function shufPlan() {
+  const src = sources();
+  const on = src.filter((x) => A.shuf.from.includes(x[0]));
+  const total = new Set(on.flatMap((x) => x[2])).size;
+  const a = Math.min(A.shuf.lo, A.shuf.hi), b = Math.max(A.shuf.lo, A.shuf.hi);
+  const hi = Math.min(b, total), lo = total < b ? Math.min(a, Math.max(1, Math.ceil(total / 2))) : a;
+  return { src, on, total, lo, hi };
+}
+// 작태 만들기: 인원·작가·가중치·순서가 모두 무작위.
+// 작가는 카드 더미처럼 섞어 나눠 준다(더미가 빌 때까지 같은 작가가 다시 안 나온다). 탭을 번갈아 뽑아서 큰 탭이 작은 탭을 덮지 않는다.
+function rollStyles(count) {
+  const { on, lo, hi } = shufPlan();
+  const decks = on.map((x) => ({ all: x[2], left: [] }));
+  const draw = (d, used) => {
+    for (let k = 0; k < 2; k++) {
+      const i = d.left.findIndex((t) => !used.has(t));
+      if (i >= 0) return d.left.splice(i, 1)[0];
+      d.left = sample(d.all, d.all.length);
+    }
+    return null;
+  };
+  return Array.from({ length: count }, () => {
+    const n = lo + Math.floor(Math.random() * (hi - lo + 1));
+    const used = new Set();
+    const turn = sample(decks, decks.length);
+    for (let i = 0, miss = 0; used.size < n && miss < turn.length; i++) { const t = draw(turn[i % turn.length], used); if (t) { used.add(t); miss = 0; } else miss++; }
+    const names = sample([...used], used.size), w = rollWeights(names.length);
+    return names.map((name, i) => ({ name, w: w[i] }));
+  });
+}
+function rollWeights(n) {
+  if (n === 1) return [1];
+  const min = Math.max(0.1, Math.min(A.shuf.wlo, A.shuf.whi)), max = Math.max(0.1, A.shuf.wlo, A.shuf.whi);
+  const avg = Math.min(max, Math.max(min, A.shuf.avg));
+  return shuffleWeights(Array(n).fill(1), Array(n).fill(false), { avg, min, max, mode: 'random' }) || Array.from({ length: n }, () => r1(min + Math.random() * (max - min)));
+}
+async function runShuf() {
+  const n = A.shuf.count;
+  const { total } = shufPlan();
+  if (!total) return;
+  if ((n > 30 || !isFreeForOpus(sceneEffective(params()))) && UI.confirm !== n) { UI.confirm = n; drawShuf(); return; }
+  if (Date.now() - (UI.ranAt || 0) < 800) return;   // 두 번 눌림 막기
+  UI.ranAt = Date.now();
+  UI.confirm = 0;
+  const seed = fixedSeed() ?? randomSeed();   // 한 묶음은 같은 시드: 그림체 차이만 보이게
+  const box = document.querySelector('.at-sh-list'); if (box) box.scrollTop = 0;
+  await enqueue(rollStyles(n).map((artists) => { const recipe = { mode: 'mix', artists, notes: {} }; return { recipe, params: compose(recipe), seed, roll: true }; }));
+}
+
+function viewShuf() {
+  const root = h('div', { class: 'at at-sh' });
+  UI.cells = new Map();
+  drawShuf(root);
+  return root;
+}
+const ofCount = (g) => D.reduce((n, x) => n + (x.of === g.id && x.status === 'done' ? 1 : 0), 0);
+function drawShuf(root = document.querySelector('.at-sh')) {
+  if (!root) return;
+  const top = root.querySelector('.at-sh-list')?.scrollTop || 0, left = root.querySelector('.at-sh-src')?.scrollLeft || 0;
+  root.replaceChildren(shufList(), shufBoard());
+  const l = root.querySelector('.at-sh-list'), c = root.querySelector('.at-sh-src');
+  if (l) l.scrollTop = top;
+  if (c) c.scrollLeft = left;
+}
+function shufList() {
+  const all = D.filter((g) => g.roll);
+  if (!all.length) return h('div', { class: 'at-msg' }, h('b', {}, '작가를 무작위로 섞어 작태만 뽑아요'), h('span', { class: 'at-d' }, '마음에 드는 그림을 누르면 퀄리티 노트를 같은 시드로 대 볼 수 있어요.'));
+  const box = h('div', { class: 'at-sh-list' });
+  const shown = all.slice(0, UI.limit);
+  let last = 0, grid;
+  for (const g of shown) {
+    if (g.roll !== last) {
+      last = g.roll;
+      const b = all.filter((x) => x.roll === last), done = b.filter((x) => x.status === 'done').length;
+      const same = b.every((x) => x.seed === b[0].seed) && b.length > 1;
+      grid = h('div', { class: 'at-sh-grid' });
+      box.append(h('p', { class: 'at-s at-sh-h' }, [C.when(last), same ? '같은 시드' : '', done < b.length ? `${done}/${b.length}` : `${b.length}장`].filter(Boolean).join(' · ')), grid);
+    }
+    grid.append(shufCell(g));
+  }
+  box.addEventListener('scroll', () => { if (UI.limit < all.length && box.scrollTop + box.clientHeight > box.scrollHeight - 900) { UI.limit += 60; drawShuf(); } }, { passive: true });
+  return box;
+}
+// 상태가 그대로인 칸은 다시 만들지 않는다(그림이 깜빡이지 않게)
+function shufCell(g) {
+  const n = ofCount(g), key = `${g.status}|${n}`;
+  const had = UI.cells.get(g.id);
+  if (had && had.key === key) return had.el;
+  const word = { wait: '대기', run: '뽑는 중', fail: '실패 · 다시 뽑기', stop: '멈춤 · 다시 뽑기' }[g.status];
+  const el = hold(btn(`at-sh-c s-${g.status}`, g.status === 'done' ? [thumbImg(g), n ? h('span', { class: 'at-sh-n' }, `비교 ${n}`) : null] : h('span', {}, word), () => {
+    if (g.status === 'done') openLab(g); else if (g.status === 'fail' || g.status === 'stop') { if (g.error) C.toast(g.error); retry(g); }
+  }, { style: `aspect-ratio:${g.width}/${g.height}`, 'aria-label': g.status === 'done' ? `작태 ${g.no + 1}, 작가 ${g.recipe.artists.length}명` : word }), () => { if (g.status === 'done') { UI.shot = g.id; openOver('shot', { id: g.id }); } });
+  UI.cells.set(g.id, { key, el });
+  return el;
+}
+function shufBoard() {
+  const s = A.shuf, p = shufPlan();
+  if (!p.src.length) return h('div', { class: 'at-board' }, h('div', { class: 'at-info' }, h('span', { class: 'at-name' }, h('b', { class: 'k' }, '섞을 작가가 없어요'), h('span', { class: 'at-s' }, '★이나 내 탭에 먼저 담아 주세요'))), btn('at-k go tall', '분류하러 가기', () => go('sort')));
+  const e = sceneEffective(params()), free = isFreeForOpus(e), sub = C.sub();
+  const busy = D.filter((g) => g.status === 'wait' || g.status === 'run').length;
+  const ask = UI.confirm === s.count;
+  const set = (v) => { s.count = Math.max(1, Math.round(v) || 1); UI.confirm = 0; save(); drawShuf(); };
+  const range = (a, b) => (a === b ? `${a}` : `${a}~${b}`);
+  return h('div', { class: 'at-board' },
+    h('div', { class: 'at-fold one at-sh-src', role: 'group', 'aria-label': '섞을 작가' }, p.src.map(([id, name, l]) => { const on = s.from.includes(id); return btn(`at-chip${on ? ' on' : ''}`, `${name} ${num(l.length)}`, () => { s.from = on ? s.from.filter((x) => x !== id) : [...s.from, id]; UI.confirm = 0; save(); drawShuf(); }, { 'aria-pressed': on }); })),
+    btn('at-k at-sh-set', [h('span', {}, p.total ? `한 장에 ${range(p.lo, p.hi)}명 · 가중치 ${s.wlo.toFixed(1)}~${s.whi.toFixed(1)}` : '위에서 섞을 탭을 골라 주세요'), h('small', {}, p.total ? `후보 ${num(p.total)}명` : '', icon('sliders', 18))], () => openOver('shufset'), { 'aria-label': '인원과 가중치 바꾸기' }),
+    QUAL.test(A.common.base) ? btn('at-k dash', '공통 프롬프트에 퀄리티 태그가 있어요. 눌러서 고치기', () => openOver('common')) : null,
+    h('div', { class: 'at-run in' },
+      h('div', { class: 'at-cnt' }, btn('at-sq', icon('minus'), () => set(s.count - 1), { 'aria-label': '덜', disabled: s.count <= 1 }),
+        h('input', { type: 'number', inputmode: 'numeric', min: 1, value: s.count, 'aria-label': '장수', onfocus: (ev) => ev.target.select(), onchange: (ev) => set(Number(ev.target.value)) }),
+        btn('at-sq', icon('plus'), () => set(s.count + 1), { 'aria-label': '더' })),
+      btn(`at-go${ask ? ' ask' : ''}`, [h('b', {}, ask ? `${num(s.count)}장, 한 번 더 누르기` : `작태 ${num(s.count)}장 뽑기`), h('span', {}, [busy ? `대기 ${busy}` : '', !free ? 'Anlas가 들어요' : sub?.usage ? `무료 ${sub.usage.percent}% 남음` : ''].filter(Boolean).join(' · '))], () => runShuf(), { disabled: !p.total }),
+      busy ? btn('at-sq key', icon('x'), () => stopAll(), { 'aria-label': '대기 중인 그림 빼기' }) : null));
+}
+function overShufSet() {
+  const s = A.shuf;
+  const row = (k, label, step, lo, hi, f) => h('div', { class: 'at-st' }, h('b', {}, label),
+    btn('at-k sys', icon('minus'), () => put(k, s[k] - step, lo, hi), { 'aria-label': `${label} 낮추기`, disabled: s[k] <= lo }), h('span', {}, f(s[k])), btn('at-k sys', icon('plus'), () => put(k, s[k] + step, lo, hi), { 'aria-label': `${label} 높이기`, disabled: s[k] >= hi }));
+  const put = (k, v, lo, hi) => {
+    s[k] = r1(Math.min(hi, Math.max(lo, v)));
+    if (k === 'lo' && s.hi < s.lo) s.hi = s.lo; if (k === 'hi' && s.lo > s.hi) s.lo = s.hi;
+    if (k === 'wlo' && s.whi < s.wlo) s.whi = s.wlo; if (k === 'whi' && s.wlo > s.whi) s.wlo = s.whi;
+    s.avg = Math.min(s.whi, Math.max(s.wlo, s.avg));
+    save(); renderOver();
+  };
+  const p = shufPlan(), one = (v) => v.toFixed(1), man = (v) => `${v}명`;
+  return h('div', { class: 'at-sheet' }, head('섞기 설정'),
+    h('span', { class: 'at-s lb' }, '한 장에 섞을 작가'), row('lo', '적어도', 1, 1, 20, man), row('hi', '많아도', 1, 1, 20, man),
+    p.total && p.total < Math.max(s.lo, s.hi) ? h('p', { class: 'at-d' }, `지금 고른 탭에 ${p.total}명뿐이라 ${p.lo === p.hi ? p.lo : `${p.lo}~${p.hi}`}명씩 섞어요.`) : null,
+    h('span', { class: 'at-s lb' }, '가중치'), row('wlo', '가장 낮게', 0.1, 0.1, 3, one), row('whi', '가장 높게', 0.1, 0.1, 3, one), row('avg', '평균', 0.1, 0.1, 3, one),
+    h('p', { class: 'at-d' }, '작가·인원·가중치·순서는 장마다 무작위예요. 평균만 맞춰서 전부 약하거나 전부 센 작태를 막아요.'),
+    btn('at-k tall', '공통 프롬프트 · 크기 · 시드', () => openOver('common', { back: { kind: 'shufset' } })),
+    btn('at-k ghost tall', '처음 값으로', () => { Object.assign(s, { lo: DEF_SHUF.lo, hi: DEF_SHUF.hi, wlo: DEF_SHUF.wlo, whi: DEF_SHUF.whi, avg: DEF_SHUF.avg }); save(); renderOver(); }));
+}
+
+// ---------------------------------------------------------------- 같은 시드 퀄리티 비교
+// 고른 그림의 기록에서 퀄리티만 떼어 낸다. 지금 설정(A.common)은 읽지 않는다.
+// compose()는 작가 + 퀄리티 + 공통 순서라서 앞에서 작가·퀄리티를, 네거티브 뒤에서 퀄리티를 뗀다. 다시 붙여 원문과 다르면 비교하지 않는다.
+function splitQ(g) {
+  const r = g.recipe, q = r.notes?.q || [];
+  const art = r.artists.length ? artistLine(r.artists.map((a) => a.name), r.artists.map((a) => a.w)) : '';
+  const pos = joinTags(...q.map((x) => x.pos)), neg = joinTags(...q.map((x) => x.neg));
+  const P = g.params.prompt, N = g.params.negative, pre = joinTags(art, pos);
+  if (!P.startsWith(pre) || !N.endsWith(neg)) return null;
+  const base = joinTags(P.slice(pre.length)), rest = joinTags(N.slice(0, N.length - neg.length));
+  return joinTags(art, pos, base) === P && joinTags(rest, neg) === N ? { art, base, neg: rest } : null;
+}
+const labParams = (L, x) => ({ ...L.g.params, prompt: joinTags(L.part.art, x?.pos, L.part.base), negative: joinTags(L.part.neg, x?.neg) });
+// 이미 뽑은 것 찾기: 시드와 보낸 내용이 완전히 같은 그림. 노트를 고치면 내용이 달라져 저절로 새로 뽑는다.
+function labFind(L, x) {
+  const want = JSON.stringify(labParams(L, x));
+  return L.same.find((g) => JSON.stringify(g.params) === want) || null;
+}
+const labSame = (L) => { const rank = { done: 0, run: 1, wait: 2, stop: 3, fail: 4 }; L.same = D.filter((g) => g.seed === L.g.seed).sort((a, b) => rank[a.status] - rank[b.status]); };
+function openLab(g, back = null) {
+  const root = (g.of && D.find((x) => x.id === g.of)) || g;
+  const part = splitQ(root);
+  if (!part) { C.toast('이 그림은 퀄리티만 떼어 낼 수 없어 비교할 수 없어요', 'bad'); return; }
+  // 누른 그림에 쓴 노트를 고른 채로 연다
+  const qs = g.recipe.notes?.q || [];
+  const own = qs.length ? { id: qs.length === 1 ? qs[0].id : '', name: qs.map((x) => x.name).join(', '), pos: joinTags(...qs.map((x) => x.pos)), neg: joinTags(...qs.map((x) => x.neg)) } : null;
+  openOver('lab', { id: root.id, g: root, part, pick: own, raw: false, same: [], back });
+  if (!A.labTip) { A.labTip = true; save(); C.toast('시드가 같아도 구도는 조금 달라질 수 있어요'); }
+}
+function overLab(L) {
+  labSame(L);
+  const img = h('img', { class: 'at-big', alt: '작태', draggable: 'false' });
+  const tag = h('span', { class: 'at-lb-t', 'aria-live': 'polite' }), pill = h('div', { class: 'at-lb-p' });
+  const box = h('div', { class: 'at-stage ok' }, img, tag, pill);
+  const list = D.filter((x) => x.roll && x.status === 'done');
+  const move = (d) => { const i = list.findIndex((x) => x.id === L.g.id), n = i < 0 ? null : list[i + d]; if (n) openLab(n, L.back); };
+  touchPic(box, img, { tap: () => { if (L.pick) { L.raw = !L.raw; paintLab(); } }, next: () => move(1), prev: () => move(-1) });
+  const i = list.findIndex((x) => x.id === L.g.id);
+  const pad = h('div', { class: 'at-lb-pad' });
+  const folders = foldersOf('q');
+  if (A.shuf.folder && !folders.includes(A.shuf.folder)) A.shuf.folder = '';
+  const chips = h('div', { class: 'at-fold one' });
+  const fill = () => {
+    const f = A.shuf.folder;
+    chips.replaceChildren(...['', ...folders].map((x) => btn(`at-chip${f === x ? ' on' : ''}`, x || '전체', () => { A.shuf.folder = x; L.all = false; save(); fill(); pad.scrollTop = 0; })));
+    L.keys = [];
+    const key = (x, label) => {
+      const b = btn('at-k at-lb-k', [h('span', { class: 'th' }), h('span', { class: 'tx' }, h('span', { class: 'cl2' }, label), h('small', {}))], () => labTap(L, x));
+      L.keys.push({ x, b });
+      return x?.id ? hold(b, () => { editNote(x.id); UI.over.back = { ...L, back: L.back }; }) : b;
+    };
+    const items = poolOf('q', f);
+    const extra = L.pick && !items.some((x) => x.id && x.id === L.pick.id) && !noteById(L.pick.id) ? [key(L.pick, L.pick.name || '쓴 노트')] : [];
+    L.allB = f ? btn('at-k dash', '', () => labAll(L, items)) : null;
+    L.items = items;
+    pad.replaceChildren(key(null, '작태만'), btn('at-k sys', [icon('shuf', 18), '무작위 노트'], () => { const left = items.filter((x) => !labFind(L, x)); if (left.length) labTap(L, any(left)); else C.toast('여기 노트는 다 뽑아 봤어요'); }), ...extra, ...items.map((x) => key(x, x.name || '(제목 없음)')), ...(L.allB ? [L.allB] : []));
+    paintLab();
+  };
+  L.el = { img, box, tag, pill, pad };
+  const saved = () => MIXES.some((m) => m.from === labKey(L));
+  const keep = btn(`at-k sm${saved() ? ' on' : ''}`, saved() ? '저장됨' : '작태 저장', () => { labSave(L); keep.textContent = '저장됨'; keep.classList.add('on'); });
+  L.keep = () => { const on = saved(); keep.textContent = on ? '저장됨' : '작태 저장'; keep.classList.toggle('on', on); };
+  const med = sceneEffective(L.g.params).medium;
+  const el = h('div', { class: 'at-lab' },
+    h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, i < 0 ? '퀄리티 비교' : `작태 ${i + 1}/${list.length}`, h('span', { class: 'at-s' }, ` 작가 ${L.g.recipe.artists.length}명`)), keep,
+      btn('at-k sm', '더보기', () => { const g = labNow(L); if (g?.status === 'done') openOver('shot', { id: g.id, back: { ...L } }); else C.toast('아직 뽑은 그림이 없어요'); })),
+    box, h('div', { class: 'at-board' }, med ? h('p', { class: 'at-s' }, '이 그림은 Medium이라 노트의 네거티브는 안 먹어요') : null, chips, pad));
+  UI.over = L;
+  fill();
+  return el;
+}
+// 지금 화면에 보일 그림: 고른 노트가 다 됐으면 그것, 아니면 작태만
+const labNow = (L) => { const p = L.pick && !L.raw ? labFind(L, L.pick) : null; return p?.status === 'done' ? p : labFind(L, null) || (L.g.status === 'done' ? L.g : p); };
+function paintLab() {
+  const L = UI.over;
+  if (L?.kind !== 'lab' || !L.el) return;
+  labSame(L);
+  const { img, box, tag, pill } = L.el;
+  const rootNow = D.find((x) => x.id === L.g.id); if (rootNow) L.g = rootNow;
+  const now = labNow(L), want = L.pick ? labFind(L, L.pick) : labFind(L, null);
+  const show = now?.status === 'done' ? now : null;
+  if (show && L.shown !== show.imgId) {
+    const id = L.shown = show.imgId;
+    blobUrl(id).then((u) => { if (u && L.shown === id) img.src = u; });
+  }
+  if (!show) { L.shown = null; img.removeAttribute('src'); }
+  box.classList.toggle('ok', Boolean(show));
+  const isRaw = show && !(show.recipe.notes?.q?.length);
+  tag.textContent = show ? (isRaw ? '작태만' : show.recipe.notes.q.map((x) => x.name || '노트').join(', ')) : '';
+  tag.classList.toggle('raw', Boolean(isRaw));
+  tag.hidden = !show;
+  const word = want && want.status !== 'done' ? { wait: '차례를 기다려요', run: '같은 시드로 뽑는 중', fail: `실패했어요${want.error ? `: ${want.error}` : ''}`, stop: '멈췄어요' }[want.status] : '';
+  pill.replaceChildren(...(word ? [h('span', {}, `${L.pick?.name || '작태만'} · ${word}`), want.status === 'wait' ? btn('at-k sm', '빼기', async () => { if (await dropWaiting([want])) { L.pick = null; paintLab(); } else C.toast('이미 뽑기 시작했어요'); }) : want.status !== 'run' ? btn('at-k sm', '다시', () => retry(want)) : null].filter(Boolean)
+    : L.pick && show && labFind(L, null)?.status === 'done' ? [h('span', { class: 'hint' }, L.raw ? '그림을 누르면 노트 적용' : '그림을 누르면 작태만')] : []));
+  for (const { x, b } of L.keys || []) {
+    const g = labFind(L, x), on = x ? Boolean(L.pick && (L.pick === x || (L.pick.id && L.pick.id === x.id))) : !L.pick;
+    const st = g?.status || '';
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+    const k = `${g?.id || ''}${st}|${L.ask === (x || 0) ? 1 : 0}`;
+    if (b.dataset.k === k) continue;
+    b.dataset.k = k;
+    b.querySelector('.th').replaceChildren(...(st === 'done' ? [thumbImg(g)] : []));
+    b.querySelector('small').textContent = L.ask === (x || 0) ? 'Anlas가 들어요, 한 번 더' : { wait: '대기', run: '뽑는 중', fail: '실패 · 다시', stop: '멈춤 · 다시' }[st] || '';
+  }
+  if (L.allB) {
+    const left = L.items.filter((x) => !labFind(L, x)).length;
+    L.allB.textContent = !left ? '다 뽑아 봤어요' : L.all ? `${left}장, 한 번 더 누르기` : `남은 ${left}장 모두`;
+    L.allB.disabled = !left;
+    L.allB.classList.toggle('on', Boolean(L.all && left));
+  }
+}
+const labPaid = (L) => !isFreeForOpus(sceneEffective(L.g.params));
+const labJob = (L, x) => ({ recipe: { ...L.g.recipe, notes: { ...L.g.recipe.notes, q: x ? [{ id: x.id, name: x.name, pos: x.pos, neg: x.neg }] : [] } }, params: labParams(L, x), seed: L.g.seed, of: L.g.id });
+async function labTap(L, x) {
+  const g = labFind(L, x);
+  L.pick = x; L.raw = false; L.all = false;
+  if (g) { L.ask = null; if (g.status === 'fail' || g.status === 'stop') retry(g); else paintLab(); return; }
+  if (x && !joinTags(x.pos, x.neg)) { L.pick = null; C.toast('비어 있는 노트예요'); paintLab(); return; }
+  if (labPaid(L) && L.ask !== (x || 0)) { L.ask = x || 0; paintLab(); return; }
+  L.ask = null;
+  await enqueue([labJob(L, x)], { front: true, quiet: true });   // 기록은 부르는 즉시 생기므로 연달아 눌러도 겹치지 않는다
+  paintLab();
+}
+async function labAll(L, items) {
+  const left = items.filter((x) => !labFind(L, x) && joinTags(x.pos, x.neg));
+  if (!left.length) return;
+  if (!L.all) { L.all = true; paintLab(); return; }
+  L.all = false;
+  await enqueue(left.map((x) => labJob(L, x)), { front: true });
+  paintLab();
+}
+const labKey = (L) => `${L.part.art}|${L.pick && !L.raw ? `${L.pick.pos}|${L.pick.neg}` : ''}`;
+// 작태 저장: 보고 있는 작가·가중치·순서 + 노트. 조합의 작가 + 에서 불러온다.
+function labSave(L) {
+  const from = labKey(L), r = L.g.recipe, q = L.pick && !L.raw ? { id: L.pick.id, name: L.pick.name, pos: L.pick.pos, neg: L.pick.neg } : null;
+  if (MIXES.some((m) => m.from === from)) { C.toast('이미 저장한 작태예요'); return; }
+  const top = [...r.artists].sort((a, b) => b.w - a.w).slice(0, 2).map((a) => a.name).join(' + ');
+  MIXES.unshift({ id: uid('m'), name: `${top}${r.artists.length > 2 ? ` 외 ${r.artists.length - 2}` : ''}${q ? ` · ${q.name}` : ''}`, artists: JSON.parse(JSON.stringify(r.artists)), seed: L.g.seed, from, ...(q ? { q } : {}) });
+  saveMixes();
+  C.toast('저장했어요. 조합의 작가 + 에서 불러와요', 'ok');
+}
+function setQ(q) {
+  const x = (q.id && noteById(q.id)) || notesOf('q').find((y) => y.pos === q.pos && y.neg === q.neg);
+  if (x) A.mix.slots.q = { ...A.mix.slots.q, mode: 'pick', ids: [x.id] };
+}
+// 작가 셔플의 그림체를 가져와 작태만 한 장 뽑고 비교를 연다. 셔플 그림에는 퀄리티가 섞여 있어 원본으로 쓸 수 없다.
+export async function atlasTry(list, seed) {
+  go('shuf');
+  const artists = list.map((a) => { const t = a.name.replace(/_/g, ' '); return { name: IDX.has(t) ? t : a.name, w: a.w }; });
+  const recipe = { mode: 'mix', artists, notes: {} };
+  const recs = await enqueue([{ recipe, params: compose(recipe), seed: Number.isFinite(seed) ? seed : undefined, roll: true }], { front: true, quiet: true });
+  if (recs) openLab(recs[0]);
 }
 
 // ---------------------------------------------------------------- 뽑기
@@ -802,30 +1114,40 @@ async function run() {
 async function again(g) { if (g) await enqueue([{ recipe: g.recipe, params: g.params, fresh: true }]); }
 async function drawOne(tag) { const r = { mode: 'solo', artists: [{ name: tag, w: 1 }], notes: rollNotes() }; await enqueue([{ recipe: r, params: compose(r) }]); }
 
-async function enqueue(list) {
-  if (!C.apiKey() && !globalThis.__mock) { C.toast('설정(⚙)에서 NovelAI API 키를 먼저 넣어 주세요', 'bad'); return; }
-  const ts = Date.now();
-  const fixed = String(A.common.seed).trim() === '' ? null : Number(A.common.seed);
+// list: [{recipe, params, seed?, fresh?, roll?, of?}]  seed가 있으면 그 시드로 뽑는다. front: 대기 중인 그림보다 먼저.
+async function enqueue(list, { front = false, quiet = false } = {}) {
+  if (!C.apiKey() && !globalThis.__mock) { C.toast('설정(⚙)에서 NovelAI API 키를 먼저 넣어 주세요', 'bad'); return null; }
+  const ts = Math.max(Date.now(), UI.lastTs + 1);   // 연달아 눌러도 번호가 겹치지 않게
+  UI.lastTs = ts;
+  const fixed = fixedSeed();
   const recs = list.map((x, i) => {
     const e = sceneEffective(x.params);
-    return { id: `d${ts}_${i}`, no: i, created: ts, status: 'wait', error: '', imgId: null, seed: x.fresh || fixed === null || !Number.isFinite(fixed) ? randomSeed() : Math.floor(fixed) % MAX_SEED, recipe: x.recipe, params: x.params, width: e.width, height: e.height };
+    return { id: `d${ts}_${i}`, no: i, created: ts, status: 'wait', error: '', imgId: null, seed: x.seed ?? (x.fresh || fixed === null ? randomSeed() : fixed), recipe: x.recipe, params: x.params, width: e.width, height: e.height, ...(x.roll ? { roll: ts } : {}), ...(x.of ? { of: x.of } : {}) };
   });
   let jobs;
-  try { jobs = recs.map((g) => ({ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) })); } catch (err) { C.toast(err.message, 'bad'); return; }
+  try { jobs = recs.map((g) => ({ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) })); } catch (err) { C.toast(err.message, 'bad'); return null; }
   D.unshift(...recs);
   UI.shot = null;
-  for (const g of recs) store.dgenPut(g).catch(fail);
-  await send(recs, jobs);
-  C.toast(`${recs.length}장을 뽑기 시작했어요`, 'ok');
-  if (A.view === 'mix') { C.renderBar(); drawMix(); }
+  // 기록을 먼저 저장한 뒤 맡긴다: 그 사이 앱이 꺼져도 다 된 그림이 갈 곳이 있다
+  C.pending(1);
+  try { await Promise.all(recs.map((g) => store.dgenPut(g))); } catch (err) { fail(err); } finally { C.pending(-1); }
+  await send(recs, jobs, front);
+  if (!quiet) C.toast(`${recs.length}장을 뽑기 시작했어요`, 'ok');
+  if (A.view === 'mix' && !UI.over) { C.renderBar(); drawMix(); } else changed();
+  return recs;
 }
-async function send(recs, jobs) {
-  if (!C.native) { Q.items.push(...recs); if (!Q.busy) local(); return; }
+const fixedSeed = () => { const v = String(A.common.seed).trim(); return v === '' || !Number.isFinite(Number(v)) ? null : Math.floor(Number(v)) % MAX_SEED; };
+async function send(recs, jobs, front = false) {
+  if (!C.native) {
+    if (front) { let i = 0; while (i < Q.items.length && Q.items[i].front) i++; recs.forEach((g) => { Object.defineProperty(g, 'front', { value: true, configurable: true }); }); Q.items.splice(i, 0, ...recs); } else Q.items.push(...recs);
+    if (!Q.busy) local();
+    return;
+  }
   Q.keys = [...Q.keys, ...recs.map((g) => g.id)];
   try {
     C.askNotifications();
     C.pending(1);
-    await C.Gen.genEnqueue({ apiKey: C.apiKey(), jobs });
+    await C.Gen.genEnqueue({ apiKey: C.apiKey(), jobs, front });
   } catch (err) {
     for (const g of recs) { g.status = 'stop'; g.error = String(err?.message || err); store.dgenPut(g).catch(() => {}); }
     C.toast(`예약하지 못했어요: ${err?.message || err}`, 'bad');
@@ -835,22 +1157,26 @@ async function send(recs, jobs) {
 async function retry(g) {
   g.status = 'wait'; g.error = '';
   store.dgenPut(g).catch(fail);
-  await send([g], [{ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) }]);
-  drawMix();
+  await send([g], [{ key: g.id, body: JSON.stringify(buildScenePayload(g.params, g.seed)) }], Boolean(g.of));
+  changed();
 }
 async function stopAll() {
   const wait = D.filter((g) => g.status === 'wait');
-  let keys = wait.map((g) => g.id);
-  if (!keys.length) { C.toast('지금 뽑는 그림만 남았어요'); return; }
+  if (!wait.length) { C.toast('지금 뽑는 그림만 남았어요'); return; }
+  const n = await dropWaiting(wait);
+  if (n) C.toast(`대기 중인 ${n}장을 뺐어요`, 'ok');
+}
+async function dropWaiting(list) {
+  let keys = list.map((g) => g.id);
   if (C.native) {
-    try { const r = await C.Gen.genRemove({ keys }); if (Array.isArray(r?.keys)) keys = r.keys; } catch (e) { C.toast(`빼지 못했어요: ${e?.message || e}`, 'bad'); return; }
+    try { const r = await C.Gen.genRemove({ keys }); if (Array.isArray(r?.keys)) keys = r.keys; } catch (e) { C.toast(`빼지 못했어요: ${e?.message || e}`, 'bad'); return 0; }
   } else Q.items = Q.items.filter((g) => !keys.includes(g.id));
   const set = new Set(keys);
   for (const id of keys) store.dgenDelete(id).catch(() => {});
   D = D.filter((g) => !set.has(g.id));
-  C.toast(`대기 중인 ${set.size}장을 뺐어요`, 'ok');
-  drawMix();
+  changed();
   C.sync?.();
+  return set.size;
 }
 async function finishOne(g, blob) {
   await store.imagePut(g.id, blob);
@@ -865,7 +1191,7 @@ async function finishOne(g, blob) {
   } catch { /* 썸네일이 없으면 원본을 쓴다 */ }
   g.imgId = g.id; g.status = 'done'; g.error = '';
 }
-function changed() { if (C.app() === 'atlas' && !UI.over) { if (A.view === 'mix') { if (document.activeElement?.closest?.('.at-mix input')) return; drawMix(); } else if (A.view === 'col' && A.col === 'shots') C.renderView(); } }
+function changed() { if (C.app() === 'atlas' && UI.over?.kind === 'lab') { paintLab(); return; } if (C.app() === 'atlas' && !UI.over) { if (A.view === 'shuf') { if (!document.activeElement?.closest?.('.at-sh input')) drawShuf(); return; } if (A.view === 'mix') { if (document.activeElement?.closest?.('.at-mix input')) return; drawMix(); } else if (A.view === 'col' && A.col === 'shots') C.renderView(); } }
 async function local() {
   Q.busy = true;
   while (Q.items.length) {
@@ -936,7 +1262,7 @@ async function deleteShot(g) {
 
 // ================================================================ 화면 위에 여는 판
 function openOver(kind, data = {}) { UI.over = { kind, ...data }; renderOver(); }
-function closeOver() { const was = UI.over; UI.over = null; renderOver(); if (was && C.app() === 'atlas') { if (A.view === 'sort') drawSort(); else if (A.view === 'mix') { C.renderBar(); drawMix(); } else { const at = document.querySelector('.at-grid, .at-list')?.scrollTop || 0; redraw(); const g = document.querySelector('.at-grid, .at-list'); if (g) g.scrollTop = at; } } }
+function closeOver() { const was = UI.over; UI.over = null; if (was?.back) { openOver(was.back.kind, was.back); return; } renderOver(); if (was && C.app() === 'atlas') { if (A.view === 'sort') drawSort(); else if (A.view === 'shuf') { C.renderBar(); drawShuf(); } else if (A.view === 'mix') { C.renderBar(); drawMix(); } else { const at = document.querySelector('.at-grid, .at-list')?.scrollTop || 0; redraw(); const g = document.querySelector('.at-grid, .at-list'); if (g) g.scrollTop = at; } } }
 function renderOver() {
   const root = document.getElementById('atlas-over');
   root.innerHTML = '';
@@ -944,7 +1270,7 @@ function renderOver() {
   document.body.classList.toggle('viewer-open', Boolean(UI.over));
   if (!UI.over) return;
   const o = UI.over;
-  const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix }[o.kind](o);
+  const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix, lab: overLab, shufset: overShufSet }[o.kind](o);
   root.append(body);
 }
 const head = (title, ...right) => h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, title), right);
@@ -986,6 +1312,7 @@ function overCat({ id }) {
       CATS = CATS.filter((x) => x !== c); saveCats();
       for (const m of [...MARK.values()]) if (m.c === id) putMark(m.tag, { c: null });
       A.mix.artists = A.mix.artists.filter((a) => a.from !== id);
+      A.shuf.from = A.shuf.from.filter((x) => x !== id);
       UI.undo = [];
       if (A.col === id) A.col = 'star';
       save(); closeOver();
@@ -1115,7 +1442,7 @@ function overShot({ id }) {
   const i = list.findIndex((g) => g.id === id);
   const g = list[i];
   if (!g) { setTimeout(closeOver); return h('div'); }
-  const step = (d) => { const n = list[i + d]; if (n) { UI.shot = n.id; openOver('shot', { id: n.id }); } };
+  const step = (d) => { const n = list[i + d]; if (n) { UI.shot = n.id; openOver('shot', { id: n.id, back: UI.over?.back }); } };
   const img = h('img', { alt: '뽑은 그림' });
   blobUrl(g.imgId).then((u) => { if (u) img.src = u; });
   let x0 = 0;
@@ -1130,11 +1457,12 @@ function overShot({ id }) {
   return h('div', { class: 'at-sheet wide' }, head(`${i + 1} / ${list.length}`, btn('at-k sm', '공유', () => withBlob(C.shareBlob)), btn('at-k go sm', '저장', () => withBlob(C.saveBlob))),
     h('div', { class: 'at-ov-pic', onpointerdown: (e) => { x0 = e.clientX; }, onpointerup: (e) => { const dx = e.clientX - x0; if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1); } }, img),
     h('div', { class: 'at-row two' }, btn('at-k sys', '이 조합 다시', () => again(g)), btn('at-k sys', '조합 불러오기', loadMix)),
+    r.artists.length ? h('div', { class: 'at-row two' }, btn('at-k', '퀄리티 비교', () => openLab(g)), C.confirmBtn('작가 셔플로', '셔플 작가를 바꿔요', () => { UI.over = null; renderOver(); C.toShuffle(JSON.parse(JSON.stringify(r.artists))); }, 'at-k')) : null,
     h('div', { class: 'at-row two' }, btn('at-k', '퀄리티 킵', () => keepQ(g), { disabled: !r.notes.q?.length }),
       btn('at-k', '작가 조합 저장', () => { const x = { id: uid('m'), name: r.artists.slice(0, 2).map((a) => a.name).join(' + ') + (r.artists.length > 2 ? ` 외 ${r.artists.length - 2}` : ''), artists: JSON.parse(JSON.stringify(r.artists)) }; MIXES.unshift(x); saveMixes(); C.toast('작가 조합을 저장했어요. 조합의 + 에서 불러와요', 'ok'); }, { disabled: !r.artists.length })),
     h('dl', { class: 'at-dl' }, r.artists.length ? [h('dt', {}, '작가'), h('dd', { class: 'lat' }, artText(r))] : null, KINDS.filter(([k]) => r.notes[k]?.length).map(([k, label]) => [h('dt', {}, label), h('dd', {}, r.notes[k].map((x) => x.name).join(', '))]), h('dt', {}, '시드'), h('dd', {}, String(g.seed))),
     h('div', { class: 'at-row three' }, btn('at-k', '프롬프트 복사', () => C.copy(g.params.prompt, '프롬프트')), btn('at-k', '캐릭터 복사', () => C.copy(g.params.chars[0]?.prompt || '', '캐릭터 프롬프트'), { disabled: !g.params.chars[0] }), btn('at-k', '네거티브 복사', () => C.copy(g.params.negative, '네거티브'))),
-    h('div', { class: 'at-row two' }, btn('at-k', '시드 복사', () => C.copy(String(g.seed), '시드')), C.confirmBtn('그림 지우기', '한 번 더 누르기', () => { const n = list[i + 1] || list[i - 1]; deleteShot(g); if (n) openOver('shot', { id: n.id }); else closeOver(); }, 'at-k ghost')));
+    h('div', { class: 'at-row two' }, btn('at-k', '시드 복사', () => C.copy(String(g.seed), '시드')), C.confirmBtn('그림 지우기', '한 번 더 누르기', () => { const n = list[i + 1] || list[i - 1]; deleteShot(g); if (n) openOver('shot', { id: n.id, back: UI.over?.back }); else closeOver(); }, 'at-k ghost')));
 }
 
 export function atlasBack() {

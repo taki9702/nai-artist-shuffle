@@ -1,6 +1,8 @@
 // 프롬프트 안의 artist: 태그를 찾아 가중치만 바꾼다. 다른 태그와 순서, 줄바꿈은 그대로 둔다.
 
-const ART = /^(\s*)(?:(-?\d*\.?\d+)\s*::\s*)?(artist:[^:]+?)\s*(?:::)?(\s*)$/i;
+const ART = /^(\s*)(?:(-?\d*\.?\d+)\s*::\s*)?(artist:(?:[^:]|:(?!:))+?)\s*(?:::)?(\s*)$/i;
+// 이름이 숫자로 끝나면 '153::'이 가중치로 읽히므로, 공백을 끈 설정이어도 띄운다
+const gap = (name, space) => (space || /\d$/.test(name) ? ' ' : '');
 
 // 쉼표로 나눈 조각들. 작가 조각은 {art, lead, w, name, trail}, 나머지는 {raw}.
 export function parse(text) {
@@ -24,13 +26,12 @@ export const fmt = (x) => {
 
 // weights: 작가 순서대로의 가중치. oneLine: 이어진 작가 블록을 한 줄로. space: `::` 앞 공백.
 export function build(segs, weights, { oneLine = false, space = true } = {}) {
-  const sp = space ? ' ' : '';
   let out = '';
   let ai = 0;
   segs.forEach((s, i) => {
     let piece;
     if (s.art) {
-      const tag = `${fmt(weights[ai++])}::artist:${s.name}${sp}::`;
+      const tag = `${fmt(weights[ai++])}::artist:${s.name}${gap(s.name, space)}::`;
       if (oneLine) {
         const prev = segs[i - 1];
         const next = segs[i + 1];
@@ -44,8 +45,18 @@ export function build(segs, weights, { oneLine = false, space = true } = {}) {
 
 // 작가 블록만 한 줄로 (복사용).
 export function artistLine(names, weights, space = true) {
-  const sp = space ? ' ' : '';
-  return names.map((n, i) => `${fmt(weights[i])}::artist:${n}${sp}::,`).join(' ');
+  return names.map((n, i) => `${fmt(weights[i])}::artist:${n}${gap(n, space)}::,`).join(' ');
+}
+
+// 프롬프트의 작가만 통째로 바꾼다. 첫 작가 자리에 넣고(없으면 맨 앞) 나머지 글은 한 글자도 바꾸지 않는다.
+export function swapArtists(text, list, space = true) {
+  const segs = parse(text);
+  const line = artistLine(list.map((a) => a.name), list.map((a) => a.w), space).replace(/,$/, '');
+  const at = segs.findIndex((s) => s.art);
+  if (at < 0) return String(text || '').trim() ? `${line},\n${text}` : `${line},`;
+  const out = [];
+  segs.forEach((s, i) => { if (i === at) out.push(s.lead + line); else if (!s.art) out.push(s.raw); });
+  return out.join(',') + (segs[segs.length - 1].art && out.length === 1 ? ',' : '');
 }
 
 const r1 = (x) => Math.round(x * 10) / 10;

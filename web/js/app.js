@@ -3,13 +3,13 @@
 //   상황 뽑기 — novelai.net 화면처럼 생성하고, 생성 중에도 여러 장을 예약한다(scene.js).
 import { VERSION, REPO } from './version.js';
 import { DEFAULT_SETTINGS, DEFAULT_FAVS } from './defaults.js';
-import { parse, artists, build, artistLine, shuffleWeights, topArtists, fmt, reorder, orderByNames, shuffledOrder } from './shuffle.js';
+import { parse, artists, build, artistLine, shuffleWeights, topArtists, fmt, reorder, orderByNames, shuffledOrder, swapArtists } from './shuffle.js';
 import { MODELS, SAMPLERS, SIZES, RETRY_STATUSES, RETRY_DELAYS, AUTH_STATUSES, generateImage, fetchSubscription, randomSeed, buildPayload, isFreeForOpus, IMAGES_PER_PERCENT } from './nai.js';
 import * as store from './store.js';
 import { initScene, loadScene, viewScene, renderSheet as renderSceneSheet, takeResult, syncStatus, sceneBack, isSceneKey, renderGoBar, sceneImages } from './scene.js';
 import { initClean, viewClean, cleanBack } from './clean.js';
 import { initCg, loadCg, viewCg, cgBack, cgKey } from './cg.js';
-import { initAtlas, loadAtlas, viewAtlas, atlasNav, atlasBack, atlasTake, atlasSync, isAtlasKey } from './atlas.js';
+import { initAtlas, loadAtlas, viewAtlas, atlasNav, atlasBack, atlasTake, atlasSync, isAtlasKey, atlasTry } from './atlas.js';
 import {
   native, Filesystem, toBase64, http, copyToClipboard, openExternal, downloadBlob, onBackButton, minimizeApp,
   styleStatusBar, keepAwake, backgroundWork, backgroundNotice, askNotifications, batteryState, shareFile, Gen, fromBase64,
@@ -668,6 +668,24 @@ function useAsBase(map, label, order) {
   toast(`${label}의 가중치${order ? '와 순서' : ''}를 프롬프트에 넣었어요`, 'ok');
 }
 
+// 작가 도감에서 고른 작태를 프롬프트의 작가 자리에 넣는다. 바꾸기 전 프롬프트는 남겨 두고 되돌릴 수 있게 한다.
+function takeStyle(list) {
+  const st = S.settings;
+  const next = swapArtists(st.prompt, list, st.space);
+  if (next !== st.prompt) { st.promptPrev = st.prompt; st.prompt = next; }
+  saveSettings();
+  S.view = 'make';
+  switchApp('shuffle');
+  toast(`작가 ${list.length}명을 프롬프트에 넣었어요`, 'ok');
+}
+function prevCard() {
+  const st = S.settings;
+  if (!st.promptPrev) return null;
+  return h('section', { class: 'card', id: 'prompt-prev' }, h('p', {}, '도감에서 가져온 작태로 작가를 바꿨어요. 나머지 글은 그대로예요.'),
+    h('div', { class: 'row gap6' }, h('button', { class: 'btn small', onclick: () => { st.prompt = st.promptPrev; st.promptPrev = ''; saveSettings(); renderAll(); toast('작가를 전으로 되돌렸어요', 'ok'); } }, '전 작가로 되돌리기'),
+      h('button', { class: 'btn small ghost', onclick: () => { st.promptPrev = ''; saveSettings(); document.getElementById('prompt-prev')?.remove(); } }, '이대로 쓰기')));
+}
+
 // ---------------------------------------------------------------- 작가 순서
 function setPromptSegs(segs) {
   S.settings.prompt = build(segs, artists(segs).map((a) => a.w), { space: S.settings.space });
@@ -981,7 +999,7 @@ function viewMake() {
   const orderName = h('input', { type: 'text', id: 'order-name', placeholder: '순서 이름 (예: 4번 순서)' });
   const makeBtn = h('button', { id: 'make-btn', class: 'btn primary wide', onclick: startRun });
   const v = h('div', { class: 'view' },
-    usageCard(),
+    usageCard(), prevCard(),
     h('section', { class: 'card' },
       h('h2', {}, '프롬프트'),
       h('p', { class: 'muted small' }, '베이스 프롬프트 전체를 넣으세요. artist: 태그의 가중치만 바뀌고, 나머지 태그와 순서는 그대로 보내요.'),
@@ -1685,6 +1703,10 @@ function renderSheet() {
         h('button', { class: `btn small${merge.b === s.src ? ' on-b' : ''}`, onclick: () => setMergeSlot('b', s.src) }, '합치기 B로'),
         s.run ? h('button', { class: 'btn small', onclick: () => { closeSheet(); S.currentRunId = s.run.id; S.tab = s.ci; S.detail = true; S.view = 'result'; renderAll(); window.scrollTo(0, 0); } }, '결과에서 보기') : null,
         h('button', { class: 'btn small', onclick: () => { closeSheet(); useAsBase(weightMap(s), s.title, s.names); } }, '프롬프트에 넣기'),
+        h('button', { class: 'btn small', onclick: () => {
+          const list = s.names.map((n, i) => ({ name: n, w: s.weights[i] })).filter((a) => a.w);
+          closeSheet(); switchApp('atlas'); atlasTry(list, s.imgs[0]?.seed);
+        } }, '도감에서 퀄리티 비교'),
         h('button', { class: 'btn small', onclick: () => openCopyMenu(copyDataOf(s.src)) }, '복사'))));
 }
 
@@ -2158,7 +2180,7 @@ document.addEventListener('keydown', (e) => {
     saveFile: (n, b) => saveBlobAs(n, b, 'Download/NAISupporter'),
     renderBar: () => renderAppbar(), renderView: () => renderView(), sync: () => syncNative(), pending: (d) => { pending += d; },
     stopAll: () => { Gen.genCancel().then(syncNative).catch(() => {}); },
-    defaults: () => S.settings,
+    defaults: () => S.settings, toShuffle: (list) => takeStyle(list),
   });
   initCg({ h, toast, confirmBtn, stamp, when, renderView: () => renderView(), sceneImages: () => sceneImages(), saveAs: (n, b, folder, quiet) => saveBlobAs(n, b, folder, quiet) });
   try {
