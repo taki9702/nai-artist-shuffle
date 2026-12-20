@@ -1,5 +1,5 @@
 // 작가 도감: 위는 보는 판, 아래는 누르는 판.
-// - 분류: 작가 한 명의 예시 그림을 크게 보고 부족 · 비호 · 내 탭으로 한 번에 나눈다.
+// - 분류: 작가 한 명의 예시 그림을 크게 보고 열외 · 비호 · 내 탭으로 한 번에 나눈다.
 // - 모음: 탭마다 작가 썸네일, 여러 명 골라 옮기기·조합에 넣기, 도감에서 뽑은 그림.
 // - 노트: 퀄리티·캐릭터·의상·사물·배경·동작. 상황 뽑기의 프롬프트·노트와 따로 논다.
 // - 조합: 작가 + 노트를 눌러 고르고 바로 뽑는다. 칸마다 무작위로 둘 수 있다.
@@ -18,7 +18,8 @@ const h = (...a) => C.h(...a);
 // ---------------------------------------------------------------- 상태
 const KINDS = [['q', '퀄리티'], ['c', '캐릭터'], ['o', '의상'], ['i', '사물'], ['b', '배경'], ['a', '동작']];
 const KIND = Object.fromEntries(KINDS);
-const FIXED = [['lack', '부족'], ['hate', '비호']];
+// 열외(lack): 어떤 그림체에도 안 쓸 작가. 조합의 작가 후보에 나오지 않는다. (3.9까지 이름은 '부족')
+const FIXED = [['lack', '열외'], ['hate', '비호']];
 const GALS = [[1, 'danbooru-artist-tags-2-v5', '자유 프롬프트'], [2, 'danbooru-artist-tags-v5', '고정 캐릭터'], [4, 'danbooru-artist-tags-male-2-v5', '남성']];
 const LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 const DEF_COMMON = {
@@ -187,7 +188,7 @@ function mockArt(tag, gal) {
 }
 
 // ---------------------------------------------------------------- 탭(분류)
-const catName = (c) => (c === 'lack' ? '부족' : c === 'hate' ? '비호' : c === 'star' ? '즐겨찾기' : c === 'skip' ? '넘김' : CATS.find((x) => x.id === c)?.name || '');
+const catName = (c) => (c === 'lack' ? '열외' : c === 'hate' ? '비호' : c === 'star' ? '즐겨찾기' : c === 'skip' ? '넘김' : CATS.find((x) => x.id === c)?.name || '');
 const inCol = {
   star: (m) => m.f, skip: (m) => m.s && !m.c,
 };
@@ -213,6 +214,35 @@ function toggleStar(tag) {
   putMark(tag, { f: on ? 1 : null, fa: on ? Date.now() : null });
   if (on) keepArt(tag); else { store.imageDelete(`art_${tag}`).catch(() => {}); dropUrl(`art_${tag}`); }
   return on;
+}
+// 탭에 든 작가를 한꺼번에 즐겨찾기에 넣고 뺀다. 탭 안의 순서(at)는 건드리지 않는다. 바뀐 작가의 이전 상태를 돌려준다.
+function starMany(tags, on) {
+  const now = Date.now(), before = [];
+  for (const tag of tags) {
+    const m = MARK.get(tag);
+    if (!m || Boolean(m.f) === on) continue;
+    before.push({ tag, f: m.f, fa: m.fa });
+    setStar(m, on ? { f: 1, fa: now - before.length } : {});
+  }
+  return before;
+}
+function setStar(m, { f, fa }) {
+  const x = { ...m };
+  delete x.f; delete x.fa;
+  if (f) { x.f = f; x.fa = fa; }
+  MARK.set(m.tag, x);
+  store.markPut(x).catch(fail);
+  if (f) queueArt(m.tag); else { store.imageDelete(`art_${m.tag}`).catch(() => {}); dropUrl(`art_${m.tag}`); }
+}
+// 한꺼번에 넣으면 썸네일을 3장씩 차례로 받아 둔다
+const artQ = [];
+let artBusy = 0;
+function queueArt(tag) {
+  artQ.push(tag);
+  while (artBusy < 3 && artQ.length) {
+    artBusy++;
+    (async () => { while (artQ.length) { const t = artQ.shift(); if (MARK.get(t)?.f) await keepArt(t); } artBusy--; })();
+  }
 }
 // 이름으로 탭을 만든다. 같은 이름이 있으면 그 탭을 돌려준다.
 function makeCat(name) {
@@ -443,7 +473,8 @@ function viewCol() {
           btn('at-sq', icon('x'), () => { UI.sel = null; C.renderView(); }, { 'aria-label': '고르기 끝' })]
         : [h('span', { class: 'at-name' }, h('b', { class: 'k' }, A.col === 'shots' ? '뽑은 그림' : catName(A.col)), h('span', { class: 'at-s' }, A.col === 'shots' ? `${num(done)}장` : `${num(n[A.col])}명`)),
           A.col !== 'shots' && n[A.col] ? btn('at-k sm', '고르기', () => { UI.sel = new Set(); C.renderView(); }) : null,
-          A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '무작위로 섞기', () => { addGroup(A.col, UI.addN); go('mix'); }) : null]),
+          CATS.length ? btn('at-k sm', '★ 탭째로', () => openOver('catstar'), { 'aria-label': '탭째로 즐겨찾기 넣고 빼기' }) : null,
+          A.col !== 'shots' && n[A.col] ? btn('at-k sys sm', '섞기', () => { addGroup(A.col, UI.addN); go('mix'); }) : null]),
       catPad(pick, { cur: sel ? null : A.col, counts: n }),
       h('div', { class: 'at-row five' },
         btn(`at-k sys${!sel && A.col === 'star' ? ' on' : ''}`, [h('span', {}, '★'), h('small', {}, num(n.star))], () => pick('star'), { 'aria-label': '즐겨찾기' }),
@@ -697,7 +728,7 @@ function padAdd() {
       res.replaceChildren(...(hit.length ? hit.map((t) => btn('at-k', h('span', { class: 'cl2 lat' }, t), () => { addArtists([t]); UI.q = ''; refreshMix(); })) : [h('p', { class: 'at-s pad' }, '찾는 작가가 없어요')]));
       return;
     }
-    const src = [['star', n.star], ...CATS.map((c) => [c.id, n[c.id]]), ['lack', n.lack]].filter(([, c]) => c);
+    const src = [['star', n.star], ...CATS.map((c) => [c.id, n[c.id]])].filter(([, c]) => c);
     res.replaceChildren(
       ...src.map(([id, c]) => btn('at-k', [h('span', { class: 'cl2' }, id === 'star' ? '★ 즐겨찾기' : catName(id)), h('small', {}, `${num(c)}명`)], () => { addGroup(id, UI.addN); A.pad = 'art'; UI.artSel = A.mix.artists.length - 1; refreshMix(); })),
       ...MIXES.map((x) => hold(btn('at-k dash', [h('span', { class: 'cl2' }, x.name), h('small', {}, `${x.artists.length}명`)], () => { A.mix.artists = JSON.parse(JSON.stringify(x.artists)); A.mix.mode = 'mix'; A.mix.randW = false; refreshMix(); C.toast('저장한 작가 조합을 불러왔어요', 'ok'); }), () => openOver('mixname', { id: x.id }))),
@@ -913,7 +944,7 @@ function renderOver() {
   document.body.classList.toggle('viewer-open', Boolean(UI.over));
   if (!UI.over) return;
   const o = UI.over;
-  const body = { jump: overJump, cat: overCat, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix }[o.kind](o);
+  const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix }[o.kind](o);
   root.append(body);
 }
 const head = (title, ...right) => h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, title), right);
@@ -959,6 +990,38 @@ function overCat({ id }) {
       if (A.col === id) A.col = 'star';
       save(); closeOver();
     }, 'at-k ghost tall'));
+}
+// 탭째로 즐겨찾기: 탭마다 [넣기]·[빼기], 맨 위는 내 탭 전부. 방금 한 것은 되돌릴 수 있다.
+function overCatStar() {
+  const list = h('div', { class: 'at-cs' });
+  const bar = h('div', { class: 'at-cs-u' });
+  let last = null;
+  const run = (name, tags, on) => {
+    const before = starMany(tags, on);
+    last = { before, text: `${name}: ${num(before.length)}명을 ${on ? '넣었어요' : '뺐어요'}` };
+    draw();
+  };
+  const back = () => {
+    for (const b of last.before) { const m = MARK.get(b.tag); if (m) setStar(m, b); }
+    last = null;
+    draw();
+  };
+  const row = (id, name, tags) => {
+    const on = tags.filter((t) => MARK.get(t)?.f).length;
+    return h('div', { class: `at-cs-r${id === A.col ? ' on' : ''}${id ? '' : ' all'}` },
+      h('div', { class: 'at-cs-n' }, h('b', {}, name), h('span', { class: 'at-s' }, tags.length ? `${num(tags.length)}명 중 ★ ${num(on)}명` : '작가가 없어요')),
+      btn('at-k', '넣기', () => run(name, tags, true), { disabled: on === tags.length, 'aria-label': `${name} 즐겨찾기에 넣기` }),
+      btn('at-k', '빼기', () => run(name, tags, false), { disabled: !on, 'aria-label': `${name} 즐겨찾기에서 빼기` }));
+  };
+  const draw = () => {
+    const by = CATS.map((c) => [c.id, c.name, tagsIn(c.id)]);
+    list.replaceChildren(...(by.length > 1 ? [row('', '내 탭 전부', by.flatMap((x) => x[2]))] : []), ...by.map((x) => row(...x)));
+    bar.replaceChildren(...(last ? [h('span', {}, last.text), btn('at-k sm', '되돌리기', back)] : [h('span', { class: 'at-s' }, `지금 즐겨찾기 ${num(countAll().star)}명`)]));
+  };
+  draw();
+  requestAnimationFrame(() => list.querySelector('.on')?.scrollIntoView({ block: 'nearest' }));
+  return h('div', { class: 'at-sheet' }, head('탭째로 즐겨찾기'), bar, list,
+    h('p', { class: 'at-d' }, '빼기를 누르면 따로 ★를 눌러 둔 작가도 같이 빠져요. 탭에 든 작가는 그대로 남아요.'));
 }
 function overFolder({ kind, name }) {
   return nameSheet('폴더 이름', name, (t) => { for (const x of NOTES) if (x.kind === kind && x.folder === name) x.folder = t; for (const [k] of KINDS) if (k === kind && A.mix.slots[k].folder === name) A.mix.slots[k].folder = t; A.folder[kind] = t; saveNotes(); save(); }, h('p', { class: 'at-d' }, '폴더 안의 노트를 모두 지우거나 옮기면 폴더도 사라져요.'));

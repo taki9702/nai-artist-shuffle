@@ -154,3 +154,8 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 @media (max-width: 374px) { .at-nav button { width: 46px; } .at-undo { width: 60px; padding: 0; flex-direction: column; justify-content: center; gap: 0; } .at-undo b { font-size: 13px; line-height: 16px; } .at-undo .at-s { display: none; } .at-k { padding: 4px 8px; } }
 @media (max-height: 700px) { .at-strip { height: 80px; } .at-shot { height: 76px; } .at-side { grid-template-columns: 1fr; } .at-side .at-k { min-height: 36px; font-size: 14px; } .at-slot { height: 48px; padding: 4px 12px; } }
 html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); bottom: auto; pointer-events: none; border-radius: 6px; box-shadow: none; background: var(--tx); color: var(--bg); font: 600 15px/20px var(--at); white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; }
+/* 탭째로 즐겨찾기 */
+.at-cs { display: flex; flex-direction: column; }
+.at-cs-u { position: sticky; top: 56px; z-index: 2; background: var(--bg); min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 8px; } .at-cs-u > span { min-width: 0; overflow-wrap: anywhere; } .at-cs-u .at-k { flex: none; }
+.at-cs-r { display: flex; align-items: center; gap: 4px; padding: 8px 0; border-top: 1px solid var(--rule); scroll-margin: 110px 0 16px; } .at-cs-r .at-k { flex: none; width: 64px; justify-content: center; text-align: center; padding: 4px; }
+.at-cs-n { flex: 1; min-width: 0; padding-right: 8px; } .at-cs-n b { display: block; font-size: 17px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; } .at-cs-r.on .at-cs-n b { color: var(--go); }
