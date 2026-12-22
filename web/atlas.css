@@ -8,7 +8,7 @@ html[data-app=atlas] {
   --go: #8ed1b5; --ink: #0e1f18; --on: #21382f; --star: #f2c14e;
   --at: "Atlas Sans", "Noto Sans KR", sans-serif; --lat: "Atlas Latin", "Atlas Sans", "Noto Sans KR", sans-serif;
 }
-html[data-app=atlas] body { height: var(--vvh, 100dvh); padding-bottom: env(safe-area-inset-bottom, 0px); overflow: hidden; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font: 400 15px/20px var(--at); }
+html[data-app=atlas] body { height: var(--vvh, 100dvh); padding-bottom: var(--sab); overflow: hidden; display: flex; flex-direction: column; background: var(--bg); color: var(--tx); font: 400 15px/20px var(--at); }
 html[data-app=atlas] .appbar { flex: none; height: 56px; padding: 0 4px; gap: 0; }
 html[data-app=atlas] .appbar-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 700; white-space: nowrap; padding-left: 4px; }
 html[data-app=atlas] .icon-btn { width: 44px; height: 44px; flex: none; color: var(--sub); border-radius: 6px; }
@@ -143,7 +143,7 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 
 /* 위에 여는 판 */
 .at-over { position: fixed; inset: 0; z-index: 60; background: var(--bg); color: var(--tx); overflow-y: auto; font: 400 15px/20px var(--at); height: var(--vvh, 100dvh); }
-.at-sheet { max-width: 620px; margin: 0 auto; padding: env(safe-area-inset-top, 0px) 16px 32px; display: flex; flex-direction: column; gap: 8px; }
+.at-sheet { max-width: 620px; margin: 0 auto; padding: var(--sat) 16px 32px; display: flex; flex-direction: column; gap: 8px; }
 .at-oh { position: sticky; top: 0; z-index: 2; background: var(--bg); height: 56px; display: flex; align-items: center; gap: 4px; margin: 0 -8px; } .at-oh > b { flex: 1; min-width: 0; font-size: 18px; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-ov-pic { margin: 0 -16px; background: #0c0b0d; touch-action: pan-y; } .at-ov-pic img { display: block; width: 100%; max-height: 72vh; object-fit: contain; }
 .at-abc { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; } .at-abc .at-k { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; } .at-abc b { font: 700 18px/22px var(--lat); }
@@ -153,7 +153,7 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 .at-dl { display: grid; grid-template-columns: 56px 1fr; gap: 8px 12px; margin: 8px 0; } .at-dl dt { color: var(--sub); } .at-dl dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 374px) { .at-nav button { width: 46px; } .at-undo { width: 60px; padding: 0; flex-direction: column; justify-content: center; gap: 0; } .at-undo b { font-size: 13px; line-height: 16px; } .at-undo .at-s { display: none; } .at-k { padding: 4px 8px; } }
 @media (max-height: 700px) { .at-strip { height: 80px; } .at-shot { height: 76px; } .at-side { grid-template-columns: 1fr; } .at-side .at-k { min-height: 36px; font-size: 14px; } .at-slot { height: 48px; padding: 4px 12px; } }
-html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); bottom: auto; pointer-events: none; border-radius: 6px; box-shadow: none; background: var(--tx); color: var(--bg); font: 600 15px/20px var(--at); white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; }
+html[data-app=atlas] .toast { top: calc(60px + var(--sat)); bottom: auto; pointer-events: none; border-radius: 6px; box-shadow: none; background: var(--tx); color: var(--bg); font: 600 15px/20px var(--at); white-space: nowrap; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; }
 /* 탭째로 즐겨찾기 */
 .at-cs { display: flex; flex-direction: column; }
 .at-cs-u { position: sticky; top: 56px; z-index: 2; background: var(--bg); min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 8px; } .at-cs-u > span { min-width: 0; overflow-wrap: anywhere; } .at-cs-u .at-k { flex: none; }
@@ -174,9 +174,9 @@ html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); b
 .at-st { display: grid; grid-template-columns: 1fr 56px 64px 56px; gap: 4px; align-items: center; } .at-st b { font-size: 17px; font-weight: 600; } .at-st > span { text-align: center; font-size: 20px; font-weight: 700; } .at-st .at-k { justify-content: center; }
 
 /* 같은 시드 비교 */
-.at-lab { height: 100%; max-width: 620px; margin: 0 auto; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top, 0px); }
+.at-lab { height: 100%; max-width: 620px; margin: 0 auto; display: flex; flex-direction: column; padding-top: var(--sat); }
 .at-lab button { font-family: inherit; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
-.at-lab .at-oh { margin: 0; padding: 0 8px 0 4px; flex: none; } .at-lab .at-board { padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px)); }
+.at-lab .at-oh { margin: 0; padding: 0 8px 0 4px; flex: none; } .at-lab .at-board { padding: 8px 8px calc(8px + var(--sab)); }
 .at-lb-t { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); background: var(--go); color: var(--ink); border-radius: 4px; padding: 4px 10px; font-size: 15px; line-height: 20px; font-weight: 700; pointer-events: none; } .at-lb-t.raw { background: var(--tx); color: var(--bg); } .at-lb-t[hidden] { display: none; }
 .at-lb-p { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; justify-content: center; pointer-events: none; } .at-lb-p > span { background: var(--bg); color: var(--tx); border-radius: 6px; padding: 8px 12px; font-size: 14px; line-height: 20px; min-width: 0; align-self: center; } .at-lb-p .hint { color: var(--sub); padding: 4px 10px; font-size: 13px; line-height: 18px; } .at-lb-p .at-k { pointer-events: auto; margin-left: 4px; }
 .at-lb-pad { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; grid-auto-rows: 56px; height: 236px; overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
@@ -217,3 +217,22 @@ html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); b
 .at-pk-h { display: flex; align-items: center; gap: 4px; min-height: 48px; } .at-pk-h > span { flex: 1; min-width: 0; display: flex; flex-direction: column; } .at-pk-h b { font-size: 16px; line-height: 22px; } .at-pk-h small { font-size: 13px; line-height: 18px; color: var(--sub); }
 .at-pk .at-cs-s { border: 2px solid var(--sub); } .at-pk.on .at-cs-s { background: var(--go); border-color: var(--go); color: var(--ink); }
 .at-pk.off .at-th { opacity: .38; } .at-pk.off .at-cap { color: var(--sub); } .at-pk.on .at-th { box-shadow: 0 0 0 3px var(--go); }
+
+/* ---------------------------------------------------------------- 커버 화면: 한 화면에 다 넣지 않고 아래로 내려 보게 한다 */
+html.cover[data-app=atlas] .appbar { height: 48px; }
+html.cover[data-app=atlas] #main { overflow-y: auto; overscroll-behavior: contain; }
+html.cover .at { height: auto; min-height: 100%; }
+/* 그림·목록은 한 화면에서 판이 조금 보일 만큼, 판은 그 아래 (목록 끝에서 계속 밀면 판으로 내려간다) */
+html.cover .at > .at-stage { flex: none; height: max(200px, calc(var(--vvh, 100dvh) - 48px - 64px)); }
+html.cover .at > .at-grid, html.cover .at > .at-list, html.cover .at-sh-list, html.cover .at-dir { flex: none; height: max(200px, calc(var(--vvh, 100dvh) - 48px - 120px)); overscroll-behavior: auto; }
+html.cover .at-board.grow, html.cover .at-pad { flex: none; height: auto; max-height: none; }
+html.cover .at > .at-msg { flex: none; min-height: 160px; }
+html.cover .at-cats.open .at-cl { max-height: 60vh; }
+html.cover .at-strip { height: 84px; } html.cover .at-shot { height: 80px; }
+/* 비교·등급 나누기: 그림이 화면을 거의 채우고 노트·등급 버튼은 아래로 */
+html.cover .at-lab { height: auto; min-height: 100%; }
+html.cover .at-lab .at-stage { flex: none; height: max(220px, calc(var(--vvh, 100dvh) - 48px - 60px)); }
+html.cover .at-lab .at-oh { height: 48px; }
+html.cover .at-oh > b .at-s.el { display: none; }
+html.cover .at-lb-pad:not(.row) { height: auto; max-height: none; }
+html.cover[data-app=atlas] .toast { top: calc(52px + var(--sat)); white-space: normal; max-width: calc(100vw - 24px); }

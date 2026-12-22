@@ -300,6 +300,61 @@ public class ScreenAwakePlugin extends Plugin {
         }
     }
 
+    // 화면 정보: 커버 화면처럼 모서리가 둥글거나 카메라가 파고든 곳을 웹에 알려 준다 (px, 웹뷰 기준)
+    @PluginMethod
+    public void screen(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            try {
+                android.view.View v = getBridge().getWebView();
+                JSObject r = new JSObject();
+                r.put("density", (double) v.getResources().getDisplayMetrics().density);
+                r.put("w", v.getWidth());
+                r.put("h", v.getHeight());
+                // 키보드가 올라와도 줄지 않는 창 크기 (커버 화면인지 볼 때 쓴다)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Rect bb = getActivity().getWindowManager().getCurrentWindowMetrics().getBounds();
+                    r.put("sw", bb.width());
+                    r.put("sh", bb.height());
+                } else {
+                    android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
+                    r.put("sw", dm.widthPixels);
+                    r.put("sh", dm.heightPixels);
+                }
+                int[] at = new int[2];
+                v.getLocationInWindow(at);
+                JSArray cuts = new JSArray();
+                android.view.WindowInsets wi = v.getRootWindowInsets();
+                if (wi != null && Build.VERSION.SDK_INT >= 28) {
+                    android.view.DisplayCutout dc = wi.getDisplayCutout();
+                    if (dc != null) {
+                        for (android.graphics.Rect c : dc.getBoundingRects()) {
+                            JSObject o = new JSObject();
+                            o.put("l", c.left - at[0]);
+                            o.put("t", c.top - at[1]);
+                            o.put("r", c.right - at[0]);
+                            o.put("b", c.bottom - at[1]);
+                            cuts.put(o);
+                        }
+                    }
+                }
+                r.put("cuts", cuts);
+                JSObject rc = new JSObject();
+                if (wi != null && Build.VERSION.SDK_INT >= 31) {
+                    String[] names = { "tl", "tr", "bl", "br" };
+                    int[] pos = { android.view.RoundedCorner.POSITION_TOP_LEFT, android.view.RoundedCorner.POSITION_TOP_RIGHT, android.view.RoundedCorner.POSITION_BOTTOM_LEFT, android.view.RoundedCorner.POSITION_BOTTOM_RIGHT };
+                    for (int i = 0; i < 4; i++) {
+                        android.view.RoundedCorner c = wi.getRoundedCorner(pos[i]);
+                        rc.put(names[i], c == null ? 0 : c.getRadius());
+                    }
+                }
+                r.put("corners", rc);
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
     @PluginMethod
     public void genCancel(PluginCall call) {
         Context ctx = getContext();

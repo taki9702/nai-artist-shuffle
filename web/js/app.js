@@ -9,6 +9,7 @@ import * as store from './store.js';
 import { initScene, loadScene, viewScene, renderSheet as renderSceneSheet, takeResult, syncStatus, sceneBack, isSceneKey, renderGoBar, sceneImages } from './scene.js';
 import { initClean, viewClean, cleanBack } from './clean.js';
 import { initCg, loadCg, viewCg, cgBack, cgKey } from './cg.js';
+import { initCover, coverMode, coverPad, setCover, looksCover, screenSize, isCover, onCover } from './cover.js';
 import { makeBackup, readBackup, applyBackup } from './backup.js';
 import { initAtlas, loadAtlas, viewAtlas, atlasNav, atlasBack, atlasTake, atlasSync, isAtlasKey, atlasTry } from './atlas.js';
 import {
@@ -1421,6 +1422,7 @@ function viewSettings() {
       h('h2', {}, '백그라운드 생성'),
       h('p', { class: 'muted small' }, '그림은 앱과 따로 도는 생성 서비스가 뽑아요. 다른 앱을 쓰거나 화면을 꺼도 계속 뽑고, 앱을 다시 열면 결과가 채워져요. 배터리 최적화는 꺼 두세요.'),
       h('button', { class: 'btn small', onclick: async () => { const s = await batteryState(true); toast(s == null ? '폰 앱에서만 쓸 수 있어요' : s.unrestricted ? '이미 꺼져 있어요' : '설정 화면에서 허용해 주세요'); } }, '배터리 최적화 끄기')),
+    coverCard(),
     backupCard(),
     h('section', { class: 'card' },
       h('h2', {}, '앱 정보'),
@@ -1431,6 +1433,19 @@ function viewSettings() {
       upd,
       h('p', { class: 'muted small', id: 'usage-box' })));
 }
+// ---------------------------------------------------------------- 커버 화면 맞춤
+function coverCard() {
+  const m = coverMode(), [w, hh] = screenSize(), pad = coverPad();
+  const set = (mode, p) => { setCover(mode, p); renderAll(); };
+  return h('section', { class: 'card', id: 'cover-card' },
+    h('h2', {}, '커버 화면 맞춤'),
+    h('p', { class: 'muted small' }, `Z 플립5 이후의 네모난 커버 화면에서 켜면 잘리는 곳 없이 다시 배치해요. 지금 화면 ${w}×${hh}${isCover() ? ' · 커버 화면으로 맞추는 중' : looksCover() ? ' · 커버 화면 같아요' : ''}.`),
+    h('div', { class: 'seg' }, [['auto', '자동'], ['on', '항상 켜기'], ['off', '끄기']].map(([v, l]) => h('button', { class: `seg-b${m === v ? ' on' : ''}`, 'aria-pressed': m === v, onclick: () => set(v) }, l))),
+    h('div', { class: 'row gap6 cv-pad' }, h('span', { class: 'small' }, '아래 여백 (카메라에 가리면 늘리기)'),
+      h('button', { class: 'btn small', 'aria-label': '아래 여백 줄이기', disabled: pad <= 0, onclick: () => set(null, pad - 8) }, '−'), h('b', {}, `${pad}px`),
+      h('button', { class: 'btn small', 'aria-label': '아래 여백 늘리기', disabled: pad >= 160, onclick: () => set(null, pad + 8) }, '+')));
+}
+
 // ---------------------------------------------------------------- 앱 통째 백업
 const BK = { busy: false, key: true, ready: null, msg: '' };
 const cnt = (n) => Number(n || 0).toLocaleString('ko-KR');
@@ -2233,6 +2248,8 @@ document.addEventListener('keydown', (e) => {
 
 (async () => {
   styleStatusBar();
+  initCover();
+  onCover(() => { if (S.view === 'settings') renderAll(); });
   // 테스트용: 브라우저 미리보기에서 ?mock 이면 가짜 그림·가짜 구독 정보를 쓴다.
   if (!native && /[?&]mock\b/.test(location.search)) window.__mock = true;
   initScene({
