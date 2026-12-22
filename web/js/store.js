@@ -70,3 +70,20 @@ export async function usage() {
     return e ? e.usage : null;
   } catch { return null; }
 }
+
+// 통째 백업용: 저장소 이름을 받아 읽고 쓴다
+export const storeNames = async () => [...(await db()).objectStoreNames];
+export const storeKeys = (name) => tx(name, 'readonly', (s) => s.getAllKeys());
+// 키와 값을 한 트랜잭션에서 같이 읽는다 (그 사이에 바뀌어도 짝이 어긋나지 않게)
+export async function storeEntries(name) {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const t = d.transaction(name, 'readonly'), s = t.objectStore(name);
+    const k = s.getAllKeys(), v = s.getAll();
+    t.oncomplete = () => resolve(k.result.map((key, i) => [key, v.result[i]]));
+    t.onerror = () => reject(t.error);
+  });
+}
+export const storeGet = (name, key) => tx(name, 'readonly', (s) => s.get(key));
+export const storeClear = (name) => tx(name, 'readwrite', (s) => s.clear());
+export const storePutMany = (name, pairs) => tx(name, 'readwrite', (s) => { for (const [k, v] of pairs) s.put(v, k); });

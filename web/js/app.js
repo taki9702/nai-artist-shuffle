@@ -9,6 +9,7 @@ import * as store from './store.js';
 import { initScene, loadScene, viewScene, renderSheet as renderSceneSheet, takeResult, syncStatus, sceneBack, isSceneKey, renderGoBar, sceneImages } from './scene.js';
 import { initClean, viewClean, cleanBack } from './clean.js';
 import { initCg, loadCg, viewCg, cgBack, cgKey } from './cg.js';
+import { makeBackup, readBackup, applyBackup } from './backup.js';
 import { initAtlas, loadAtlas, viewAtlas, atlasNav, atlasBack, atlasTake, atlasSync, isAtlasKey, atlasTry } from './atlas.js';
 import {
   native, Filesystem, toBase64, http, copyToClipboard, openExternal, downloadBlob, onBackButton, minimizeApp,
@@ -1420,6 +1421,7 @@ function viewSettings() {
       h('h2', {}, '백그라운드 생성'),
       h('p', { class: 'muted small' }, '그림은 앱과 따로 도는 생성 서비스가 뽑아요. 다른 앱을 쓰거나 화면을 꺼도 계속 뽑고, 앱을 다시 열면 결과가 채워져요. 배터리 최적화는 꺼 두세요.'),
       h('button', { class: 'btn small', onclick: async () => { const s = await batteryState(true); toast(s == null ? '폰 앱에서만 쓸 수 있어요' : s.unrestricted ? '이미 꺼져 있어요' : '설정 화면에서 허용해 주세요'); } }, '배터리 최적화 끄기')),
+    backupCard(),
     h('section', { class: 'card' },
       h('h2', {}, '앱 정보'),
       h('p', { class: 'muted small' }, `NAI 서포터 v${VERSION}`),
@@ -1428,6 +1430,79 @@ function viewSettings() {
         h('button', { class: 'btn small', onclick: () => openExternal(`https://github.com/${REPO}/releases/latest/download/NAI-Supporter.apk`) }, '최신 APK 받기')),
       upd,
       h('p', { class: 'muted small', id: 'usage-box' })));
+}
+// ---------------------------------------------------------------- 앱 통째 백업
+const BK = { busy: false, key: true, ready: null, msg: '' };
+const cnt = (n) => Number(n || 0).toLocaleString('ko-KR');
+function bkMsg(t) { BK.msg = t; const el = document.getElementById('bk-box'); if (el) el.textContent = t; }
+function backupCard() {
+  const r = BK.ready, c = r?.data.count || {};
+  return h('section', { class: 'card', id: 'backup-card' },
+    h('h2', {}, '앱 통째 백업'),
+    h('p', { class: 'muted small' }, '설정, 뽑은 그림과 기록, 작가 분류·즐겨찾기, 노트, 고른 작가, 등급까지 앱 안의 모든 걸 파일 하나로 저장해요. 새 폰에 앱을 깔고 이 파일을 불러오면 지금 상태 그대로 이어져요.'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: BK.key, onchange: (e) => { BK.key = e.target.checked; } }), h('span', {}, 'NovelAI API 키도 넣기 (넣었으면 파일을 남에게 주지 마세요)')),
+    h('div', { class: 'row gap6' },
+      h('button', { class: 'btn', disabled: BK.busy, onclick: () => backupAll() }, '백업 만들기'),
+      h('label', { class: `btn${BK.busy ? ' disabled' : ''}` }, '백업 불러오기', h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, disabled: BK.busy, onchange: (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) checkBackup(f); } }))),
+    h('p', { class: 'muted small', id: 'bk-box', 'aria-live': 'polite' }, BK.msg),
+    r ? h('div', { class: 'bk-ok' },
+      h('b', {}, `${new Date(r.data.created).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })}에 만든 백업 (v${r.data.version || '?'})`),
+      h('p', { class: 'small' }, `그림 ${cnt(c.images)}장 · 상황 뽑기 ${cnt(c.gens)} · 도감 그림 ${cnt(c.dgens)} · 셔플 기록 ${cnt(c.runs)} · 작가 분류 ${cnt(c.marks)}명${r.data.withKey ? '' : ' · API 키는 없음(지금 키를 그대로 써요)'}`),
+      h('p', { class: 'small warn' }, '지금 이 폰의 앱 내용은 모두 지워지고 백업한 상태로 바뀌어요. 필요하면 먼저 지금 상태도 백업해 두세요.'),
+      h('div', { class: 'row gap6' }, confirmBtn('지우고 되살리기', '정말 바꿔요? 한 번 더', () => restoreAll(), 'btn danger'), h('button', { class: 'btn ghost', onclick: () => { BK.ready = null; bkMsg(''); renderAll(); } }, '그만두기'))) : null);
+}
+async function backupAll() {
+  if (BK.busy) return;
+  BK.busy = true; BK.ready = null; renderAll();
+  keepAwake(true);
+  const name = `NAI서포터_백업_${stamp()}.zip`;
+  try {
+    bkMsg('준비하는 중…');
+    await new Promise((r) => setTimeout(r, 800));   // 조금 늦게 저장되는 설정까지 기다린다
+    let sink, finish;
+    if (!native) {
+      const parts = [];
+      sink = async (b) => { parts.push(b); };
+      finish = async () => { downloadBlob(name, new Blob(parts, { type: 'application/zip' })); return '다운로드'; };
+    } else {
+      // 폰에서는 3MB씩 파일 끝에 이어 쓴다 (수백 MB를 한 번에 들고 있지 않게)
+      let target = await publicFile(name, 'Download/NAISupporter'), share = false;
+      if (!target) { target = { directory: 'CACHE', path: `share/${name}` }; await Filesystem.writeFile({ ...target, data: '', recursive: true }); share = true; }
+      const CH = 3 * 1024 * 1024;
+      let buf = [], n = 0;
+      const out = async () => { if (!n) return; const all = new Uint8Array(n); let o = 0; for (const b of buf) { all.set(b, o); o += b.length; } buf = []; n = 0; await Filesystem.appendFile({ path: target.path, directory: target.directory, data: toBase64(all) }); };
+      sink = async (b) => { for (let o = 0; o < b.length; o += CH) { const p = b.subarray(o, o + CH); buf.push(p); n += p.length; if (n >= CH) await out(); } };
+      finish = async () => { await out(); if (share) { await shareFile({ ...target, title: name }); return '공유 창으로 보냈어요'; } return target.label; };
+    }
+    const r = await makeBackup({ sink, withKey: BK.key, version: VERSION, step: (x) => bkMsg(`${x.stage}${x.total > 1 ? ` ${cnt(x.done)}/${cnt(x.total)}` : '…'}`) });
+    const where = await finish();
+    bkMsg(`백업했어요: 그림 ${cnt(r.count.images)}장${r.lost ? ` (읽지 못한 그림 ${r.lost}장 빠짐)` : ''}${where ? ` · ${where}` : ''}`);
+    toast('백업 파일을 만들었어요', 'ok');
+  } catch (e) {
+    bkMsg(`백업하지 못했어요: ${e?.message || e}`);
+    toast('백업하지 못했어요', 'bad');
+  } finally { keepAwake(false); BK.busy = false; renderAll(); }
+}
+async function checkBackup(file) {
+  BK.ready = null;
+  try { bkMsg('파일 확인하는 중…'); BK.ready = await readBackup(file); bkMsg(''); } catch (e) { bkMsg(`불러오지 못했어요: ${e?.message || e}`); }
+  renderAll();
+  requestAnimationFrame(() => document.getElementById('backup-card')?.scrollIntoView({ block: 'start' }));
+}
+async function restoreAll() {
+  const r = BK.ready;
+  if (!r || BK.busy) return;
+  BK.busy = true;
+  keepAwake(true);
+  try {
+    if (native) await Gen.genCancel().catch(() => {});   // 이 폰에서 뽑던 것은 멈춘다
+    await applyBackup(r, { keepKey: S.settings.apiKey, step: (x) => bkMsg(`${x.stage} ${cnt(x.done)}/${cnt(x.total)}`) });
+    bkMsg('되살렸어요. 앱을 다시 불러와요…');
+    setTimeout(() => location.reload(), 600);
+  } catch (e) {
+    bkMsg(`되살리지 못했어요: ${e?.message || e}. 파일을 다시 불러와 주세요`);
+    BK.busy = false; keepAwake(false); renderAll();
+  }
 }
 function subText(s) {
   return `${s.tier}${s.active ? '' : ' (만료)'}${s.usage ? ` · 무료 생성 ${s.usage.percent}% 남음` : ''} · Anlas ${s.anlas ?? '?'}${s.purchased ? ` (구매 ${s.purchased})` : ''}`;
@@ -2015,7 +2090,9 @@ function renderDrawer() {
         h('span', { class: 'drawer-text' }, h('b', {}, a.title, a.soon ? h('span', { class: 'soon' }, '준비 중') : null), h('span', { class: 'muted small' }, a.desc)))),
       h('div', { class: 'drawer-sep' }),
       h('button', { class: 'drawer-item', onclick: () => { closeDrawer(); S.app = 'shuffle'; document.documentElement.dataset.app = 'shuffle'; S.view = 'settings'; renderAll(); window.scrollTo(0, 0); } },
-        h('span', { class: 'drawer-icon' }, '⚙'), h('span', { class: 'drawer-text' }, h('b', {}, '설정'), h('span', { class: 'muted small' }, 'API 키 · 생성 설정 · 업데이트')))));
+        h('span', { class: 'drawer-icon' }, '⚙'), h('span', { class: 'drawer-text' }, h('b', {}, '설정'), h('span', { class: 'muted small' }, 'API 키 · 생성 설정 · 업데이트'))),
+      h('button', { class: 'drawer-item', onclick: () => { closeDrawer(); S.app = 'shuffle'; document.documentElement.dataset.app = 'shuffle'; S.view = 'settings'; renderAll(); requestAnimationFrame(() => document.getElementById('backup-card')?.scrollIntoView({ block: 'start' })); } },
+        h('span', { class: 'drawer-icon' }, '⇅'), h('span', { class: 'drawer-text' }, h('b', {}, '앱 통째 백업'), h('span', { class: 'muted small' }, '새 폰으로 그대로 옮기기')))));
 }
 
 function renderAppbar() {
