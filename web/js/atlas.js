@@ -775,7 +775,7 @@ function padArt() {
   if (!a) { A.pad = 'add'; return padAdd(); }
   const drop = () => { m.artists.splice(UI.artSel, 1); UI.artSel = null; A.pad = 'add'; refreshMix(); };
   const val = a.name ? a.w : a.n;
-  const step = (d) => { if (a.name) a.w = Math.round(Math.min(3, Math.max(0.1, a.w + d / 10)) * 10) / 10; else a.n = Math.max(1, Math.min(20, a.n + d)); m.randW = a.name ? false : m.randW; refreshMix(); };
+  const step = (d) => { if (a.name) a.w = Math.round(Math.min(3, Math.max(0.1, a.w + d / 10)) * 10) / 10; else a.n = Math.max(1, a.n + d); m.randW = a.name ? false : m.randW; refreshMix(); };
   return h('div', { class: 'at-board grow' },
     h('div', { class: 'at-info' }, h('span', { class: 'at-name' }, h('b', {}, a.name || catName(a.from)), h('span', { class: 'at-s' }, a.name ? '가중치' : '여기서 무작위로 고를 인원')), btn('at-k sm', '빼기', drop)),
     h('div', { class: 'at-wt' }, btn('at-k sys', icon('minus'), () => step(-1), { 'aria-label': '낮추기' }), h('b', {}, a.name ? val.toFixed(1) : `${val}명`), btn('at-k sys', icon('plus'), () => step(1), { 'aria-label': '높이기' })),
@@ -1108,7 +1108,7 @@ function overShufSet() {
   };
   const p = shufPlan(), one = (v) => v.toFixed(1), man = (v) => `${v}명`;
   return h('div', { class: 'at-sheet' }, head('섞기 설정'),
-    h('span', { class: 'at-s lb' }, '한 장에 섞을 작가'), row('lo', '적어도', 1, 1, 20, man), row('hi', '많아도', 1, 1, 20, man),
+    h('span', { class: 'at-s lb' }, '한 장에 섞을 작가'), row('lo', '적어도', 1, 1, Infinity, man), row('hi', '많아도', 1, 1, Infinity, man),
     p.total && p.total < Math.max(s.lo, s.hi) ? h('p', { class: 'at-d' }, `지금 고른 폴더에 ${p.total}명뿐이라 ${p.lo === p.hi ? p.lo : `${p.lo}~${p.hi}`}명씩 섞어요.`) : null,
     h('span', { class: 'at-s lb' }, '가중치'), row('wlo', '가장 낮게', 0.1, 0.1, 3, one), row('whi', '가장 높게', 0.1, 0.1, 3, one), row('avg', '평균', 0.1, 0.1, 3, one),
     h('p', { class: 'at-d' }, '작가·인원·가중치·순서는 장마다 무작위예요. 평균만 맞춰서 전부 약하거나 전부 센 작태를 막아요.'),
