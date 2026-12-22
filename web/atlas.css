@@ -213,3 +213,7 @@ html[data-app=atlas] .toast { top: calc(60px + env(safe-area-inset-top, 0px)); b
 .at-sheet.open > :not(.at-oh, .at-cs-o, .at-cs-p, .at-cs-m) { display: none; } .at-sheet.open .at-cs-o { position: sticky; top: 56px; z-index: 3; background: var(--bg); }
 .at-cs-p { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 4px; } .at-cs-p:empty, .at-cs-m:empty { display: none; }
 .at-cs-s { position: absolute; right: 4px; top: 4px; width: 34px; height: 34px; border-radius: 17px; background: var(--bg); display: grid; place-items: center; z-index: 2; pointer-events: none; }
+/* 섞기: 펼친 폴더에서 작가 하나씩 고르기 */
+.at-pk-h { display: flex; align-items: center; gap: 4px; min-height: 48px; } .at-pk-h > span { flex: 1; min-width: 0; display: flex; flex-direction: column; } .at-pk-h b { font-size: 16px; line-height: 22px; } .at-pk-h small { font-size: 13px; line-height: 18px; color: var(--sub); }
+.at-pk .at-cs-s { border: 2px solid var(--sub); } .at-pk.on .at-cs-s { background: var(--go); border-color: var(--go); color: var(--ink); }
+.at-pk.off .at-th { opacity: .38; } .at-pk.off .at-cap { color: var(--sub); } .at-pk.on .at-th { box-shadow: 0 0 0 3px var(--go); }

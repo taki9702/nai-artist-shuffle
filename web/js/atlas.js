@@ -75,6 +75,7 @@ export async function loadAtlas() {
     Object.assign(A, a);
     A.common = { ...DEF_COMMON, ...(a.common || {}) };
     A.shuf = { ...DEF_SHUF, ...(a.shuf || {}) };
+    A.shuf.only = { ...(A.shuf.only || {}) };
     A.mix = { artists: [], mode: 'mix', count: 4, randW: false, ...(a.mix || {}), slots: { ...newSlots(), ...(a.mix?.slots || {}) } };
   }
   CATS = Array.isArray(cats) ? cats : [];
@@ -786,7 +787,8 @@ function sources() {
 }
 function shufPlan() {
   const src = sources();
-  const on = src.filter((x) => A.shuf.from.includes(x[0]));
+  // 폴더 안에서 몇 명만 골랐으면(only) 그 작가만 쓴다
+  const on = src.filter((x) => A.shuf.from.includes(x[0])).map(([id, name, l]) => [id, name, picksOf(id, l)]).filter((x) => x[2].length);
   const total = new Set(on.flatMap((x) => x[2])).size;
   const a = Math.min(A.shuf.lo, A.shuf.hi), b = Math.max(A.shuf.lo, A.shuf.hi);
   const hi = Math.min(b, total), lo = total < b ? Math.min(a, Math.max(1, Math.ceil(total / 2))) : a;
@@ -860,6 +862,25 @@ function shufSeg() {
   return h('div', { class: 'at-sh-seg' }, seg('dir', '작가 폴더', on ? `${on}개 고름` : '고르기'), seg('pic', '뽑은 그림', `${num(n)}장`), seg('rank', '등급', `${num(r)}장 나눔`));
 }
 // 폴더 카드: 누르면 섞을 것으로 고르고, 화살표를 누르면 그 자리에서 펼쳐 안의 작가를 본다.
+// 폴더에서 고른 작가. only가 없으면 전부.
+function picksOf(id, l) { const o = A.shuf.only?.[id]; if (!o) return l; const set = new Set(o); return l.filter((t) => set.has(t)); }
+// 그림 하나 고르기·빼기. 안 고른 폴더의 그림을 누르면 그 폴더를 그 작가만으로 고른다.
+function pickArtist(id, l, tag) {
+  const s = A.shuf, only = s.only;
+  if (!s.from.includes(id)) { s.from = [...s.from, id]; only[id] = [tag]; }
+  else {
+    const cur = picksOf(id, l).slice(), i = cur.indexOf(tag);
+    if (i >= 0) cur.splice(i, 1); else cur.push(tag);
+    if (!cur.length) { s.from = s.from.filter((x) => x !== id); delete only[id]; } else if (cur.length === l.length) delete only[id]; else only[id] = cur;
+  }
+  UI.confirm = 0; save(); drawShuf();
+}
+function pickAll(id, v) {
+  const s = A.shuf;
+  delete s.only[id];
+  s.from = v ? [...new Set([...s.from, id])] : s.from.filter((x) => x !== id);
+  UI.confirm = 0; save(); drawShuf();
+}
 function shufDir() {
   const { src, total } = shufPlan(), from = A.shuf.from;
   const put = (v) => { A.shuf.from = v; UI.confirm = 0; save(); drawShuf(); };
@@ -874,7 +895,7 @@ function shufDir() {
     const on = from.includes(id), open = UI.dir === id;
     const flip = () => { UI.dir = open ? null : id; UI.dirN = 24; drawShuf(); if (!open) requestAnimationFrame(() => document.querySelector('.at-dir-c.open')?.scrollIntoView({ block: 'start' })); };
     grid.append(h('div', { class: `at-dir-c${on ? ' on' : ''}${open ? ' open' : ''}` },
-      btn('at-dir-m', [cover(id, l), h('span', { class: 'at-dir-n' }, h('b', { class: 'cl2' }, name), h('small', {}, `${num(l.length)}명`)), on ? h('i', {}, icon('ok', 20)) : null], () => put(on ? from.filter((x) => x !== id) : [...from, id]), { 'aria-pressed': on, 'aria-label': `${name} ${l.length}명 ${on ? '빼기' : '고르기'}` }),
+      btn('at-dir-m', [cover(id, l), h('span', { class: 'at-dir-n' }, h('b', { class: 'cl2' }, name), h('small', {}, on && A.shuf.only[id] ? `${num(l.length)}명 중 ${num(picksOf(id, l).length)}명` : `${num(l.length)}명`)), on ? h('i', {}, icon('ok', 20)) : null], () => put(on ? from.filter((x) => x !== id) : [...from, id]), { 'aria-pressed': on, 'aria-label': `${name} ${l.length}명 ${on ? '빼기' : '고르기'}` }),
       btn('at-dir-x', [icon(open ? 'up' : 'down', 18), open ? '접기' : '펼치기'], flip, { 'aria-expanded': open, 'aria-label': `${name} ${open ? '접기' : '펼치기'}` })));
     const last = i === src.length - 1, row = src.slice(i - (i % 2), i + 1).find((x) => x[0] === UI.dir);
     if ((i % 2 || last) && row) grid.append(dirOpen(row));
@@ -890,14 +911,28 @@ function cover(id, l) {
   UI.covers.set(id, { key, el });
   return el;
 }
+// 펼친 폴더: 그림을 누르면 그 작가만 고르기·빼기, 꾹 누르면 크게. 그림은 만들어 둔 것을 다시 써서 깜빡이지 않는다.
 function dirOpen([id, , l]) {
-  const key = `${l.length}|${l[0]}|${UI.dirN}`, had = UI.covers.get(`open:${id}`);
-  if (had?.key === key) return had.el;
+  const on = A.shuf.from.includes(id), set = new Set(on ? picksOf(id, l) : []), n = set.size;
   const rest = l.length - UI.dirN;
-  const el = h('div', { class: 'at-dir-o' }, h('div', { class: 'at-dir-l' }, l.slice(0, UI.dirN).map((tag) => btn('at-cell', [artImg(tag), h('span', { class: 'at-cap' }, tag)], () => openOver('artist', { tag, list: l })))),
+  const cells = l.slice(0, UI.dirN).map((tag) => {
+    const k = `cell:${id}:${tag}`;
+    let el = UI.covers.get(k)?.el;
+    if (!el) {
+      el = hold(btn('at-cell at-pk', [artImg(tag), h('i', { class: 'at-cs-s' }), h('span', { class: 'at-cap' }, tag)], () => pickArtist(id, l, tag)), () => openOver('artist', { tag, list: l }));
+      UI.covers.set(k, { el });
+    }
+    const v = set.has(tag);
+    el.classList.toggle('on', v); el.classList.toggle('off', !v);
+    el.setAttribute('aria-pressed', v); el.setAttribute('aria-label', `${tag} ${v ? '빼기' : '고르기'}`);
+    el.querySelector('.at-cs-s').replaceChildren(...(v ? [icon('ok', 20)] : []));
+    return el;
+  });
+  return h('div', { class: 'at-dir-o' },
+    h('div', { class: 'at-pk-h' }, h('span', {}, h('b', {}, n ? `${num(l.length)}명 중 ${num(n)}명 고름` : '아직 안 골랐어요'), h('small', {}, '누르면 고르기 · 꾹 누르면 크게')),
+      btn('at-k sm', '전부', () => pickAll(id, true), { disabled: n === l.length, 'aria-label': '전부 고르기' }), btn('at-k sm', '빼기', () => pickAll(id, false), { disabled: !n, 'aria-label': '전부 빼기' })),
+    h('div', { class: 'at-dir-l' }, cells),
     rest > 0 ? btn('at-k tall', `${num(Math.min(60, rest))}명 더 보기 (남은 ${num(rest)}명)`, () => { UI.dirN += 60; drawShuf(); }) : null);
-  UI.covers.set(`open:${id}`, { key, el });
-  return el;
 }
 // ---------------------------------------------------------------- 뽑은 그림 등급: 작가 분류처럼 크게 보며 나누고, 등급마다 폴더로 모은다
 const RANKS = [[5, '최상'], [4, '상'], [3, '중'], [2, '하'], [1, '최하']];
