@@ -393,14 +393,17 @@ function stage(tag) {
   set();
   if (gs.length > 1) box.append(h('span', { class: 'at-gal' }, gs.map(([b]) => h('i', { class: b === g[0] ? 'on' : '' })), g[2]));
   // 누르면 다른 예시, 왼쪽으로 밀면 넘김, 오른쪽으로 밀면 이전, 꾹 누르면 확대
-  touchPic(box, img, { next: skip, prev, tap: () => { if (gs.length > 1) { A.gal = gs[(gs.findIndex(([b]) => b === g[0]) + 1) % gs.length][0]; save(); drawSort(); } } });
+  touchPic(box, img, { key: 'sort', next: skip, prev, tap: () => { if (gs.length > 1) { A.gal = gs[(gs.findIndex(([b]) => b === g[0]) + 1) % gs.length][0]; save(); drawSort(); } } });
   return box;
 }
 // 그림 손짓: 누르면 tap, 옆으로 밀면 다음·이전, 두 손가락으로 벌리고 오므리면 확대·축소(확대한 채 한 손가락으로 끌면 옮기기).
-// 확대 배율은 그림을 바꿔도(비교의 작태만 ⇄ 노트) 그대로 남아 같은 자리를 견줄 수 있다.
-function touchPic(box, img, { tap, next, prev: back }) {
+// 확대 배율과 보던 자리는 다음 그림으로 넘어가도 이어진다(key마다: 작가 분류 / 뽑은 그림). 오므려서 원래 크기로 돌린다.
+// 확대한 채 넘기려면 그림 끝까지 끈 다음 더 밀면 된다.
+const ZOOM = {};
+function touchPic(box, img, { tap, next, prev: back, key = 'pic' }) {
   const pts = new Map();
-  let s = 1, tx = 0, ty = 0, x = 0, y = 0, moved = false, pinch = null, pan = null, wasPinch = false;
+  let s = 1, tx = 0, ty = 0, x = 0, y = 0, moved = false, pinch = null, pan = null, wasPinch = false, over = 0;
+  const keep = () => { const w = img.clientWidth || 1, hh = img.clientHeight || 1; ZOOM[key] = s === 1 ? null : { s, fx: tx / w, fy: ty / hh }; };
   const rel = (p) => { const r = box.getBoundingClientRect(); return [p.x - r.left, p.y - r.top]; };
   const paint = () => {
     s = Math.min(6, Math.max(1, s));
@@ -410,13 +413,21 @@ function touchPic(box, img, { tap, next, prev: back }) {
     img.style.transformOrigin = '0 0';
     img.style.transform = s === 1 ? '' : `translate(${tx}px, ${ty}px) scale(${s})`;
     box.classList.toggle('zoomed', s > 1);
+    keep();
   };
+  // 앞 그림에서 확대해 둔 배율·자리로 시작
+  const z = ZOOM[key];
+  if (z) {
+    s = z.s;
+    const start = () => { if (!img.clientWidth) return false; tx = z.fx * img.clientWidth; ty = z.fy * img.clientHeight; paint(); return true; };
+    if (!start()) requestAnimationFrame(() => { if (!start()) setTimeout(start, 60); });
+  }
   const two = () => { const [a, c] = [...pts.values()]; const [ax, ay] = rel(a), [cx, cy] = rel(c); return { d: Math.hypot(ax - cx, ay - cy) || 1, m: [(ax + cx) / 2, (ay + cy) / 2] }; };
   box.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try { box.setPointerCapture(e.pointerId); } catch { /* 없음 */ }
-    if (pts.size === 1) { x = e.clientX; y = e.clientY; moved = false; wasPinch = false; pan = { tx, ty }; }
+    if (pts.size === 1) { x = e.clientX; y = e.clientY; moved = false; wasPinch = false; pan = { tx, ty }; over = 0; }
     if (pts.size === 2) { const q = two(); pinch = { ...q, s, tx, ty }; wasPinch = true; }
   });
   box.addEventListener('pointermove', (e) => {
@@ -430,7 +441,7 @@ function touchPic(box, img, { tap, next, prev: back }) {
       return;
     }
     if (Math.hypot(e.clientX - x, e.clientY - y) > 10) moved = true;
-    if (s > 1 && pan) { tx = pan.tx + e.clientX - x; ty = pan.ty + e.clientY - y; paint(); }
+    if (s > 1 && pan) { const want = pan.tx + e.clientX - x; tx = want; ty = pan.ty + e.clientY - y; paint(); over = want - tx; }
   });
   const end = (e) => {
     if (!pts.has(e.pointerId)) return;
@@ -441,6 +452,7 @@ function touchPic(box, img, { tap, next, prev: back }) {
     if (wasPinch || e.type !== 'pointerup') return;
     const dx = e.clientX - x, dy = e.clientY - y;
     if (s === 1 && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx < 0) next(); else back(); return; }
+    if (s > 1 && Math.abs(over) > 90) { if (over < 0) next(); else back(); return; }   // 확대한 채 끝까지 끌고 더 밀기
     if (!moved) tap();
   };
   box.addEventListener('pointerup', end);
