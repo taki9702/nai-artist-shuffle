@@ -338,6 +338,22 @@ public class ScreenAwakePlugin extends Plugin {
                     }
                 }
                 r.put("cuts", cuts);
+                // 상태 표시줄·내비게이션 막대가 웹뷰를 덮는 만큼 (덮지 않으면 0)
+                int rootH = v.getRootView().getHeight();
+                int topIn = 0;
+                int botIn = 0;
+                if (wi != null) {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        android.graphics.Insets sb = wi.getInsets(android.view.WindowInsets.Type.systemBars());
+                        topIn = sb.top;
+                        botIn = sb.bottom;
+                    } else {
+                        topIn = wi.getSystemWindowInsetTop();
+                        botIn = wi.getSystemWindowInsetBottom();
+                    }
+                }
+                r.put("it", Math.max(0, topIn - at[1]));
+                r.put("ib", Math.max(0, at[1] + v.getHeight() - (rootH - botIn)));
                 JSObject rc = new JSObject();
                 if (wi != null && Build.VERSION.SDK_INT >= 31) {
                     String[] names = { "tl", "tr", "bl", "br" };

@@ -872,3 +872,4 @@ html.cover body.scene-mode { padding-bottom: calc(var(--sheet-min, 150px) + 12px
 html.cover .ed-ta { max-height: 36vh; }
 .cv-pad { align-items: center; margin-top: 10px; flex-wrap: nowrap; } .cv-pad > span { flex: 1; min-width: 0; color: var(--muted); } .cv-pad b { min-width: 44px; text-align: center; }
 #cover-card .seg { display: flex; } #cover-card .seg-b { flex: 1; min-height: 44px; }
+html.cover .sticky-go { padding-top: 2px; } html.cover .sticky-go .btn { min-height: 44px; padding-top: 6px; padding-bottom: 6px; font-size: 16px; }

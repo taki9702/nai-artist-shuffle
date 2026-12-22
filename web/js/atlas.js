@@ -115,7 +115,7 @@ const info = (tag) => ART[IDX.get(tag)] || [tag, 0, 0];
 // ---------------------------------------------------------------- 아이콘 · 작은 도구
 const PATHS = {
   plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', x: 'M6 6l12 12M18 6L6 18', ok: 'M5 12.5l5 5L19 7', down: 'M5 9l7 7 7-7', up: 'M5 15l7-7 7 7',
-  find: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l4 4', shuf: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3', sliders: 'M4 8h10M18 8h2M4 16h2M10 16h10M14 6v4M6 14v4', back: 'M15 5l-7 7 7 7', undo: 'M9 5L4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3',
+  find: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l4 4', shuf: 'M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M18 4l3 3-3 3M18 14l3 3-3 3', sliders: 'M4 8h10M18 8h2M4 16h2M10 16h10M14 6v4M6 14v4', next: 'M9 5l7 7-7 7', more: 'M6 12h.01M12 12h.01M18 12h.01', back: 'M15 5l-7 7 7 7', undo: 'M9 5L4 10l5 5M4 10h10a5 5 0 0 1 0 10h-3',
 };
 function icon(name, size = 22) {
   const t = document.createElement('template');
@@ -396,23 +396,51 @@ function stage(tag) {
   touchPic(box, img, { next: skip, prev, tap: () => { if (gs.length > 1) { A.gal = gs[(gs.findIndex(([b]) => b === g[0]) + 1) % gs.length][0]; save(); drawSort(); } } });
   return box;
 }
+// 그림 손짓: 누르면 tap, 옆으로 밀면 다음·이전, 두 손가락으로 벌리고 오므리면 확대·축소(확대한 채 한 손가락으로 끌면 옮기기).
+// 확대 배율은 그림을 바꿔도(비교의 작태만 ⇄ 노트) 그대로 남아 같은 자리를 견줄 수 있다.
 function touchPic(box, img, { tap, next, prev: back }) {
-  let x = 0, y = 0, t, zoom = false, moved = false;
+  const pts = new Map();
+  let s = 1, tx = 0, ty = 0, x = 0, y = 0, moved = false, pinch = null, pan = null, wasPinch = false;
+  const rel = (p) => { const r = box.getBoundingClientRect(); return [p.x - r.left, p.y - r.top]; };
+  const paint = () => {
+    s = Math.min(6, Math.max(1, s));
+    const w = img.clientWidth, hh = img.clientHeight;
+    tx = Math.min(0, Math.max(w * (1 - s), tx)); ty = Math.min(0, Math.max(hh * (1 - s), ty));
+    if (s < 1.02) { s = 1; tx = 0; ty = 0; }
+    img.style.transformOrigin = '0 0';
+    img.style.transform = s === 1 ? '' : `translate(${tx}px, ${ty}px) scale(${s})`;
+    box.classList.toggle('zoomed', s > 1);
+  };
+  const two = () => { const [a, c] = [...pts.values()]; const [ax, ay] = rel(a), [cx, cy] = rel(c); return { d: Math.hypot(ax - cx, ay - cy) || 1, m: [(ax + cx) / 2, (ay + cy) / 2] }; };
   box.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button')) return;
-    x = e.clientX; y = e.clientY; moved = false; zoom = false;
-    t = setTimeout(() => { zoom = true; const r = img.getBoundingClientRect(); img.style.transformOrigin = `${x - r.left}px ${y - r.top}px`; img.classList.add('zoom'); }, 260);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { box.setPointerCapture(e.pointerId); } catch { /* 없음 */ }
+    if (pts.size === 1) { x = e.clientX; y = e.clientY; moved = false; wasPinch = false; pan = { tx, ty }; }
+    if (pts.size === 2) { const q = two(); pinch = { ...q, s, tx, ty }; wasPinch = true; }
   });
   box.addEventListener('pointermove', (e) => {
-    if (zoom) { const r = box.getBoundingClientRect(); img.style.transformOrigin = `${e.clientX - r.left}px ${e.clientY - r.top}px`; return; }
-    if (Math.hypot(e.clientX - x, e.clientY - y) > 12) { moved = true; clearTimeout(t); }
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size >= 2 && pinch) {
+      const q = two(), k = q.d / pinch.d;
+      const px = (pinch.m[0] - pinch.tx) / pinch.s, py = (pinch.m[1] - pinch.ty) / pinch.s;   // 손가락 사이에 있던 그림의 점
+      s = pinch.s * k; tx = q.m[0] - px * s; ty = q.m[1] - py * s;
+      paint();
+      return;
+    }
+    if (Math.hypot(e.clientX - x, e.clientY - y) > 10) moved = true;
+    if (s > 1 && pan) { tx = pan.tx + e.clientX - x; ty = pan.ty + e.clientY - y; paint(); }
   });
   const end = (e) => {
-    clearTimeout(t);
-    if (zoom) { img.classList.remove('zoom'); zoom = false; return; }
-    if (e.type !== 'pointerup' || e.target.closest('button')) return;
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (pts.size === 1) { const [p] = [...pts.values()]; x = p.x; y = p.y; pan = { tx, ty }; pinch = null; return; }
+    if (pts.size) return;
+    pinch = null;
+    if (wasPinch || e.type !== 'pointerup') return;
     const dx = e.clientX - x, dy = e.clientY - y;
-    if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx < 0) next(); else back(); return; }
+    if (s === 1 && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) { if (dx < 0) next(); else back(); return; }
     if (!moved) tap();
   };
   box.addEventListener('pointerup', end);
@@ -991,12 +1019,13 @@ function overRank(R) {
   const box = h('div', { class: 'at-stage ok' }, img);
   touchPic(box, img, { tap: () => {}, next: () => step(1), prev: () => step(-1) });
   const put = (v) => { R.undo.push({ id: g.id, rank: g.rank || 0, i: R.i }); setRank(g, v); step(1); };
-  return h('div', { class: 'at-lab' },
+  return h('div', { class: 'at-lab rank' },
     h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, `${rankName(R.v)} ${R.i + 1}/${R.ids.length}`, h('span', { class: 'at-s el' }, shotLabel(g))),
-      g.recipe.artists.length ? btn('at-k sm', '비교', () => openLab(g, { ...R }), { 'aria-label': '퀄리티 비교' }) : null, btn('at-k sm', '더보기', () => openOver('shot', { id: g.id, back: { ...R } }))),
+      btn('at-sq cv-only', icon('undo'), undo, { 'aria-label': '되돌리기', disabled: !R.undo.length }), btn('at-sq cv-only', icon('next'), () => step(1), { 'aria-label': '건너뛰기' }),
+      g.recipe.artists.length ? btn('at-k sm', '비교', () => openLab(g, { ...R }), { 'aria-label': '퀄리티 비교' }) : null, btn('at-k sm cv-hide', '더보기', () => openOver('shot', { id: g.id, back: { ...R } })), btn('at-sq cv-only', icon('more'), () => openOver('shot', { id: g.id, back: { ...R } }), { 'aria-label': '더보기' })),
     box,
     h('div', { class: 'at-board' }, h('div', { class: 'at-rk' }, RANKS.map(([v, name]) => btn(`at-k${g.rank === v ? ' on' : ''}`, name, () => put(v), { 'aria-pressed': g.rank === v }))),
-      h('div', { class: 'at-row two thin' }, btn('at-k ghost', [icon('undo', 18), '되돌리기'], undo, { disabled: !R.undo.length }), btn('at-k ghost', '건너뛰기', () => step(1)))));
+      h('div', { class: 'at-row two thin cv-hide' }, btn('at-k ghost', [icon('undo', 18), '되돌리기'], undo, { disabled: !R.undo.length }), btn('at-k ghost', '건너뛰기', () => step(1)))));
 }
 function rankBoard() {
   const n = rankList(0).length, v = UI.rankDir, here = v ? rankList(v).length : 0;
@@ -1115,7 +1144,7 @@ function overLab(L) {
   const i = list.findIndex((x) => x.id === L.g.id);
   const pad = h('div', { class: 'at-lb-pad' });
   const wide = btn('at-fb', [], () => { A.shuf.wide = !A.shuf.wide; save(); size(); });
-  const size = () => { const w = A.shuf.wide; pad.classList.toggle('row', !w); wide.replaceChildren(icon(w ? 'down' : 'up', 18), h('small', {}, w ? '접기' : '펼치기')); wide.setAttribute('aria-expanded', w); wide.setAttribute('aria-label', w ? '노트 접기' : '노트 모두 펼치기'); };
+  const size = () => { const w = A.shuf.wide; pad.classList.toggle('row', !w); wide.replaceChildren(icon(w ? 'down' : 'up', 18), h('small', {}, w ? '접기' : '펼치기')); wide.setAttribute('aria-expanded', w); wide.setAttribute('aria-label', w ? '노트 접기' : '노트 모두 펼치기'); pad.closest('.at-lab')?.classList.toggle('wide', w); };
   size();
   const folders = foldersOf('q');
   if (A.shuf.folder && !folders.includes(A.shuf.folder)) A.shuf.folder = '';
@@ -1143,12 +1172,14 @@ function overLab(L) {
   const med = sceneEffective(L.g.params).medium;
   const el = h('div', { class: 'at-lab' },
     h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, i < 0 ? '퀄리티 비교' : `작태 ${i + 1}/${list.length}`, h('span', { class: 'at-s' }, ` 작가 ${L.g.recipe.artists.length}명`)), keep,
-      btn('at-k sm', '더보기', () => { const g = labNow(L); if (g?.status === 'done') openOver('shot', { id: g.id, back: { ...L } }); else C.toast('아직 뽑은 그림이 없어요'); })),
+      btn('at-k sm cv-hide', '더보기', () => labMore(L)), btn('at-sq cv-only', icon('more'), () => labMore(L), { 'aria-label': '더보기' })),
     box, h('div', { class: 'at-board' }, med ? h('p', { class: 'at-s' }, '이 그림은 Medium이라 노트의 네거티브는 안 먹어요') : null, h('div', { class: 'at-lb-f' }, chips, wide), pad));
   UI.over = L;
   fill();
+  el.classList.toggle('wide', Boolean(A.shuf.wide));
   return el;
 }
+const labMore = (L) => { const g = labNow(L); if (g?.status === 'done') openOver('shot', { id: g.id, back: { ...L } }); else C.toast('아직 뽑은 그림이 없어요'); };
 // 지금 화면에 보일 그림: 고른 노트가 다 됐으면 그것, 아니면 작태만
 const labNow = (L) => { const p = L.pick && !L.raw ? labFind(L, L.pick) : null; return p?.status === 'done' ? p : labFind(L, null) || (L.g.status === 'done' ? L.g : p); };
 function paintLab() {
@@ -1449,6 +1480,7 @@ function renderOver() {
   const o = UI.over;
   const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix, lab: overLab, rank: overRank, shufset: overShufSet }[o.kind](o);
   root.append(body);
+  if (o.kind === 'rank' || o.kind === 'lab') root.scrollTop = 0;
 }
 const head = (title, ...right) => h('div', { class: 'at-oh' }, btn('at-sq', icon('back'), closeOver, { 'aria-label': '돌아가기' }), h('b', {}, title), right);
 

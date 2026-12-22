@@ -83,7 +83,8 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 .at-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; background: #0c0b0d; }
 .at-big { width: 100%; height: 100%; object-fit: contain; display: block; opacity: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .at-stage.ok .at-big { opacity: 1; } .at-stage.bad .at-big { opacity: 0; }
-.at-big.zoom { transform: scale(2.4); }
+.at-big { will-change: transform; } .at-stage.zoomed { cursor: grab; }
+.cv-only { display: none !important; } html.cover .cv-only { display: grid !important; } html.cover .cv-hide { display: none !important; }
 .at-err { position: absolute; inset: auto 16px 24px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .at-err b { font-size: 20px; line-height: 28px; }
 .at-gal { position: absolute; left: 8px; top: 8px; background: var(--bg); color: var(--tx); border-radius: 4px; padding: 4px 8px; font-size: 13px; line-height: 18px; display: flex; align-items: center; gap: 4px; pointer-events: none; }
@@ -229,10 +230,21 @@ html.cover .at-board.grow, html.cover .at-pad { flex: none; height: auto; max-he
 html.cover .at > .at-msg { flex: none; min-height: 160px; }
 html.cover .at-cats.open .at-cl { max-height: 60vh; }
 html.cover .at-strip { height: 84px; } html.cover .at-shot { height: 80px; }
-/* 비교·등급 나누기: 그림이 화면을 거의 채우고 노트·등급 버튼은 아래로 */
-html.cover .at-lab { height: auto; min-height: 100%; }
-html.cover .at-lab .at-stage { flex: none; height: max(220px, calc(var(--vvh, 100dvh) - 48px - 60px)); }
-html.cover .at-lab .at-oh { height: 48px; }
+/* 비교·등급 나누기: 내려 보지 않고 한 화면에. 그림이 남는 자리를 모두 쓰고, 버튼은 한 줄씩만 */
+html.cover .at-over:has(.at-lab) { overflow: hidden; }
+html.cover .at-lab { height: var(--vvh, 100dvh); min-height: 0; }
+html.cover .at-lab .at-oh { height: 48px; min-height: 48px; gap: 2px; padding-right: 4px; }
+html.cover .at-lab .at-oh > b { font-size: 16px; line-height: 20px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.cover .at-lab .at-oh .at-k.sm { padding: 0 10px; }
+html.cover .at-lab .at-stage { flex: 1; min-height: 0; height: auto; }
 html.cover .at-oh > b .at-s.el { display: none; }
-html.cover .at-lb-pad:not(.row) { height: auto; max-height: none; }
+html.cover .at-lab .at-board { flex: none; gap: 4px; padding: 6px 6px calc(6px + var(--sab)); }
+html.cover .at-lab.rank .at-rk .at-k { min-height: 52px; font-size: 17px; }
+/* 비교: 접었을 때 노트 한 줄 + 펼치기 버튼, 펼치면 폴더 줄과 두 줄 목록 */
+html.cover .at-lab:not(.rank):not(.wide) .at-board { flex-direction: row; align-items: center; }
+html.cover .at-lab:not(.rank):not(.wide) .at-board > .at-s { display: none; }
+html.cover .at-lab:not(.rank):not(.wide) .at-lb-f { order: 2; flex: none; } html.cover .at-lab:not(.rank):not(.wide) .at-lb-f > .at-fold { display: none; }
+html.cover .at-lab:not(.rank):not(.wide) .at-lb-pad { order: 1; flex: 1; min-width: 0; }
+html.cover .at-lab.wide .at-lb-pad { height: 34vh; }
+html.cover .at-lb-t { font-size: 14px; padding: 3px 8px; }
 html.cover[data-app=atlas] .toast { top: calc(52px + var(--sat)); white-space: normal; max-width: calc(100vw - 24px); }

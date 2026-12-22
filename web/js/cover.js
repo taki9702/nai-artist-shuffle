@@ -37,6 +37,7 @@ function apply() {
       else if (left) l = Math.max(l, c.r / d);
       else if (right) r = Math.max(r, (W - c.l) / d);
     }
+    t = Math.max(t, (info.it || 0) / d); b = Math.max(b, (info.ib || 0) / d);
     // 둥근 모서리: 반지름의 약 30% 안쪽이면 잘리지 않는다
     if (on) { const k = info.corners || {}; t = Math.max(t, Math.max(k.tl || 0, k.tr || 0) * 0.3 / d); b = Math.max(b, Math.max(k.bl || 0, k.br || 0) * 0.3 / d); }
   }
