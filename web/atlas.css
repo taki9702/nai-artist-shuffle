@@ -146,7 +146,7 @@ html[data-app=atlas] .at-in.sm { min-height: 44px; font-size: 16px; } .at-info .
 .at-over { position: fixed; inset: 0; z-index: 60; background: var(--bg); color: var(--tx); overflow-y: auto; font: 400 15px/20px var(--at); height: var(--vvh, 100dvh); }
 .at-sheet { max-width: 620px; margin: 0 auto; padding: var(--sat) 16px 32px; display: flex; flex-direction: column; gap: 8px; }
 .at-oh { position: sticky; top: 0; z-index: 2; background: var(--bg); height: 56px; display: flex; align-items: center; gap: 4px; margin: 0 -8px; } .at-oh > b { flex: 1; min-width: 0; font-size: 18px; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.at-ov-pic { margin: 0 -16px; background: #0c0b0d; touch-action: pan-y; } .at-ov-pic img { display: block; width: 100%; max-height: 72vh; object-fit: contain; }
+.at-ov-pic.at-stage { flex: none; margin: 0 -16px; max-height: 72vh; }
 .at-abc { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; } .at-abc .at-k { flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; } .at-abc b { font: 700 18px/22px var(--lat); }
 .at-res { display: flex; flex-direction: column; gap: 8px; } .at-link { min-height: 44px; border: 0; background: none; color: var(--go); text-align: left; padding: 0; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 .at-f { display: flex; flex-direction: column; gap: 4px; min-width: 0; } .at-sheet textarea { padding: 12px; font-size: 16px; line-height: 24px; } .at-sheet textarea.lat { font-family: var(--lat); } .at-sheet select, .at-sheet input[type=number] { min-height: 48px; font-size: 16px; }
@@ -253,3 +253,5 @@ html.cover[data-app=atlas] .toast { top: calc(52px + var(--sat)); white-space: n
 .at-pad .at-rk-h { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .at-pickc { padding: 0; border: 0; border-radius: 6px; overflow: hidden; background: var(--at-cell, #1b1b1f); }
 .at-pickc img { width: 100%; height: 100%; object-fit: cover; display: block; }
+html.cover .at-ov-pic.at-stage { aspect-ratio: auto !important; max-height: none; height: max(200px, calc(var(--vvh, 100dvh) - 64px)); }
+.at-k.go.done { opacity: .75; }

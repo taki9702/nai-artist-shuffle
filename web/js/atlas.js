@@ -1727,19 +1727,22 @@ function overShot({ id }) {
   const g = list[i];
   if (!g) { setTimeout(closeOver); return h('div'); }
   const step = (d) => { const n = list[i + d]; if (n) { UI.shot = n.id; openOver('shot', { id: n.id, back: UI.over?.back }); } };
-  const img = h('img', { alt: '뽑은 그림' });
+  const img = h('img', { class: 'at-big', alt: '뽑은 그림', draggable: 'false' });
   blobUrl(g.imgId).then((u) => { if (u) img.src = u; });
-  let x0 = 0;
+  // 두 손가락으로 확대, 원래 크기에서 옆으로 밀면 앞뒤 그림
+  const stage = h('div', { class: 'at-stage ok at-ov-pic', style: `aspect-ratio:${g.width}/${g.height}` }, img);
+  touchPic(stage, img, { key: 'shot', tap: () => {}, next: () => step(1), prev: () => step(-1) });
   const r = g.recipe;
   const file = `도감_${C.stamp(g.created)}_${g.no + 1}_${g.seed}.png`;
-  const withBlob = async (fn) => { const b = await store.imageGet(g.imgId); if (b) fn(file, b); };
+  const withBlob = async (fn) => { const b = await store.imageGet(g.imgId); return b ? fn(file, b) : null; };
+  const saveBtn = btn('at-k go sm', '갤러리에 저장', async () => { const at = await withBlob(C.saveBlob); if (at) { saveBtn.textContent = '저장됨'; saveBtn.classList.add('done'); } });
   const loadMix = () => {
     A.mix.artists = JSON.parse(JSON.stringify(r.artists)); A.mix.mode = r.mode; A.mix.randW = false;
     for (const [k] of KINDS) { const ids = (r.notes[k] || []).map((x) => x.id).filter(noteById); A.mix.slots[k] = { ...A.mix.slots[k], mode: 'pick', ids }; }
     UI.over = null; renderOver(); go('mix'); C.toast('이 그림의 조합을 불러왔어요', 'ok');
   };
-  return h('div', { class: 'at-sheet wide' }, head(`${i + 1} / ${list.length}`, btn('at-k sm', '공유', () => withBlob(C.shareBlob)), btn('at-k go sm', '저장', () => withBlob(C.saveBlob))),
-    h('div', { class: 'at-ov-pic', onpointerdown: (e) => { x0 = e.clientX; }, onpointerup: (e) => { const dx = e.clientX - x0; if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1); } }, img),
+  return h('div', { class: 'at-sheet wide' }, head(`${i + 1} / ${list.length}`, btn('at-k sm', '공유', () => withBlob(C.shareBlob)), saveBtn),
+    stage,
     h('div', { class: 'at-rk' }, RANKS.map(([v, name]) => btn(`at-k${g.rank === v ? ' on' : ''}`, name, () => { const y = document.getElementById('atlas-over').scrollTop; setRank(g, g.rank === v ? 0 : v); renderOver(); document.getElementById('atlas-over').scrollTop = y; }, { 'aria-pressed': g.rank === v }))),
     h('div', { class: 'at-row two' }, btn('at-k sys', '이 조합 다시', () => again(g)), btn('at-k sys', '조합 불러오기', loadMix)),
     r.artists.length ? h('div', { class: 'at-row two' }, btn('at-k', '퀄리티 비교', () => openLab(g)), C.confirmBtn('작가 셔플로', '셔플 작가를 바꿔요', () => { UI.over = null; renderOver(); C.toShuffle(JSON.parse(JSON.stringify(r.artists))); }, 'at-k')) : null,
