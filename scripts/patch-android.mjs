@@ -84,6 +84,10 @@ const perms = [
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />',
   '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
+  // 폰끼리 전송: QR 찍기(카메라)와 핫스팟 연결 고르기
+  '<uses-permission android:name="android.permission.CAMERA" />',
+  '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+  '<uses-feature android:name="android.hardware.camera" android:required="false" />',
 ];
 for (const p of perms) if (!manifest.includes(p.split('"')[1])) manifest = manifest.replace(/(<manifest[^>]*>)/, `$1\n    ${p}`);
 // the service that keeps the app running (with its notification) while images are made in the background
@@ -828,6 +832,8 @@ public class GenerationService extends Service {
     public IBinder onBind(Intent intent) { return null; }
 }
 `);
+// 폰끼리 직접 전송 (android-java/*.java, 패키지 이름만 채워 넣는다)
+for (const f of fs.readdirSync(path.join(root, 'android-java'))) write(path.join(javaDir, f), read(path.join(root, 'android-java', f)).replace('__PKG__', pkg));
 write(path.join(javaDir, 'MainActivity.java'), `package ${pkg};
 
 import android.os.Build;
@@ -843,6 +849,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ScreenAwakePlugin.class);
+        registerPlugin(TransferPlugin.class);
         super.onCreate(savedInstanceState);
         // the page keeps its priority in the background, so Android does not drop it while images are made
         try {

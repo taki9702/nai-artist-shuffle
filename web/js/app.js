@@ -11,6 +11,7 @@ import { initClean, viewClean, cleanBack } from './clean.js';
 import { initCg, loadCg, viewCg, cgBack, cgKey } from './cg.js';
 import { initCover, coverMode, coverPad, setCover, looksCover, screenSize, isCover, onCover } from './cover.js';
 import { makeBackup, readBackup, applyBackup } from './backup.js';
+import { initTransfer, transferCard, transferBack } from './transfer.js';
 import { initAtlas, loadAtlas, viewAtlas, atlasNav, atlasBack, atlasTake, atlasSync, isAtlasKey, atlasTry } from './atlas.js';
 import {
   native, Filesystem, toBase64, http, copyToClipboard, openExternal, downloadBlob, onBackButton, minimizeApp,
@@ -1423,6 +1424,7 @@ function viewSettings() {
       h('p', { class: 'muted small' }, '그림은 앱과 따로 도는 생성 서비스가 뽑아요. 다른 앱을 쓰거나 화면을 꺼도 계속 뽑고, 앱을 다시 열면 결과가 채워져요. 배터리 최적화는 꺼 두세요.'),
       h('button', { class: 'btn small', onclick: async () => { const s = await batteryState(true); toast(s == null ? '폰 앱에서만 쓸 수 있어요' : s.unrestricted ? '이미 꺼져 있어요' : '설정 화면에서 허용해 주세요'); } }, '배터리 최적화 끄기')),
     coverCard(),
+    transferCard(),
     backupCard(),
     h('section', { class: 'card' },
       h('h2', {}, '앱 정보'),
@@ -2106,6 +2108,8 @@ function renderDrawer() {
       h('div', { class: 'drawer-sep' }),
       h('button', { class: 'drawer-item', onclick: () => { closeDrawer(); S.app = 'shuffle'; document.documentElement.dataset.app = 'shuffle'; S.view = 'settings'; renderAll(); window.scrollTo(0, 0); } },
         h('span', { class: 'drawer-icon' }, '⚙'), h('span', { class: 'drawer-text' }, h('b', {}, '설정'), h('span', { class: 'muted small' }, 'API 키 · 생성 설정 · 업데이트'))),
+      h('button', { class: 'drawer-item', onclick: () => { closeDrawer(); S.app = 'shuffle'; document.documentElement.dataset.app = 'shuffle'; S.view = 'settings'; renderAll(); requestAnimationFrame(() => document.getElementById('transfer-card')?.scrollIntoView({ block: 'start' })); } },
+        h('span', { class: 'drawer-icon' }, '⇄'), h('span', { class: 'drawer-text' }, h('b', {}, '다른 폰으로 옮기기'), h('span', { class: 'muted small' }, '핫스팟으로 도감·노트·그림 합치기'))),
       h('button', { class: 'drawer-item', onclick: () => { closeDrawer(); S.app = 'shuffle'; document.documentElement.dataset.app = 'shuffle'; S.view = 'settings'; renderAll(); requestAnimationFrame(() => document.getElementById('backup-card')?.scrollIntoView({ block: 'start' })); } },
         h('span', { class: 'drawer-icon' }, '⇅'), h('span', { class: 'drawer-text' }, h('b', {}, '앱 통째 백업'), h('span', { class: 'muted small' }, '새 폰으로 그대로 옮기기')))));
 }
@@ -2223,6 +2227,7 @@ function renderAll() {
 }
 
 onBackButton(() => {
+  if (transferBack()) return;
   if (CM.open) { closeCopyMenu(); return; }
   if (S.app === 'scene' && sceneBack()) return;
   if (S.app === 'atlas' && atlasBack()) return;
@@ -2252,6 +2257,7 @@ document.addEventListener('keydown', (e) => {
   onCover(() => { if (S.view === 'settings') renderAll(); });
   // 테스트용: 브라우저 미리보기에서 ?mock 이면 가짜 그림·가짜 구독 정보를 쓴다.
   if (!native && /[?&]mock\b/.test(location.search)) window.__mock = true;
+  initTransfer({ h, toast, confirmBtn });
   initScene({
     h, toast, confirmBtn, native, Gen, Filesystem, fromBase64, toBase64, stamp, when, askNotifications,
     app: () => S.app, apiKey: () => S.settings.apiKey, sub: () => S.sub, refreshSub: () => refreshSub(),
