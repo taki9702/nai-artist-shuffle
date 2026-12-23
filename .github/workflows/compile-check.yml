@@ -1,0 +1,62 @@
+# Builds the Android app on every push to main and publishes it as a GitHub Release (no PC needed).
+# The phone downloads: https://github.com/<owner>/<repo>/releases/latest/download/NAI-Supporter.apk
+# (NAI-Artist-Shuffle.apk is the same file under the old name, for the update button of v2.x apps)
+name: Compile check
+
+on:
+  push:
+    branches: [transfer-check]
+    paths-ignore: ['README.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compile-check
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Version
+        id: version
+        run: |
+          VERSION=$(node -e "const s=require('fs').readFileSync('web/js/version.js','utf8');console.log(s.match(/VERSION\s*=\s*'([^']+)'/)[1])")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building v$VERSION (code ${GITHUB_RUN_NUMBER})"
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Web build
+        run: npm run build
+
+      - name: Android project
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          npx cap add android
+          node scripts/patch-android.mjs
+          npx cap sync android
+
+      - name: Gradle build
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleRelease --no-daemon 2>&1 | tee out.txt || { grep -E 'error:|FAILURE|What went wrong' -A3 out.txt | head -40 | while read -r l; do echo "::error::$l"; done; exit 1; }
+
