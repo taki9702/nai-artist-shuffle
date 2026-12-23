@@ -17,9 +17,10 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 // 폰끼리 직접 전송의 연결 부분 (안드로이드와 상관없는 순수 자바).
-// 한 묶음 = 길이(4바이트) + IV(12바이트) + AES-GCM 암호문. 열쇠는 QR에만 들어 있어서, 같은 와이파이의 다른 기기는 읽지도 끼어들지도 못한다.
+// 한 묶음 = 길이(4바이트) + IV(12바이트) + AES-GCM 암호문. 열쇠는 보내는 폰 화면의 숫자에서 만들어서, 숫자를 모르는 기기는 읽지도 끼어들지도 못한다.
 // 보내는 폰이 서버가 되고, 받는 폰이 물어보면(ask) 대답한다.
 class TransferLink implements Closeable {
+    static final int PORT = 47815;
     static final int MAX = 48 * 1024 * 1024;
     static final byte ASK = 1;
     static final byte ANSWER = 2;
@@ -70,7 +71,7 @@ class TransferLink implements Closeable {
             c.updateAAD(new byte[] { dir });
             return c.doFinal(all, 12, n - 12);
         } catch (java.security.GeneralSecurityException e) {
-            throw new IOException("QR이 맞지 않는 연결");
+            throw new IOException("번호가 맞지 않는 연결");
         }
     }
 
@@ -88,6 +89,35 @@ class TransferLink implements Closeable {
             try { s.close(); } catch (IOException ignored) { }
             throw e;
         }
+    }
+
+    // 같은 핫스팟 안의 주소를 한꺼번에 두드려 번호가 맞는 폰을 찾는다. 앞에 있는 길부터 시도하고, 하나 찾으면 나머지는 그만둔다.
+    interface Way { Socket open() throws Exception; }
+    static class Door {
+        final String host;
+        final Way way;
+        Door(String host, Way way) { this.host = host; this.way = way; }
+    }
+    static TransferLink find(java.util.List<Door> doors, byte[] key) {
+        final java.util.concurrent.atomic.AtomicReference<TransferLink> won = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.CountDownLatch left = new java.util.concurrent.CountDownLatch(doors.size());
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(1, Math.min(96, doors.size())));
+        for (Door d : doors) pool.execute(() -> {
+            try {
+                if (won.get() != null) return;
+                Socket s = d.way.open();
+                TransferLink l = connect(s, d.host, PORT, key, 2500);
+                if (won.compareAndSet(null, l)) while (left.getCount() > 0) left.countDown();
+                else l.close();
+            } catch (Exception ignored) {
+                // 그 주소에는 없다
+            } finally {
+                left.countDown();
+            }
+        });
+        try { left.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        pool.shutdown();
+        return won.get();
     }
 
     synchronized byte[] ask(byte[] q) throws IOException {
@@ -112,13 +142,27 @@ class TransferLink implements Closeable {
             this.key = key;
             this.handler = handler;
             this.idle = idle;
-            server = new ServerSocket(0);
+            server = listen();
             Thread t = new Thread(this::accept, "nai-transfer");
             t.setDaemon(true);
             t.start();
         }
 
-        int port() { return server.getLocalPort(); }
+        // 방금 닫은 자리는 잠깐 뒤에야 비므로 몇 번 다시 해 본다
+        private static ServerSocket listen() throws IOException {
+            for (int i = 0; ; i++) {
+                ServerSocket s = new ServerSocket();
+                try {
+                    s.setReuseAddress(true);
+                    s.bind(new InetSocketAddress(PORT));
+                    return s;
+                } catch (IOException e) {
+                    s.close();
+                    if (i >= 15) throw e;
+                    try { Thread.sleep(200); } catch (InterruptedException x) { throw e; }
+                }
+            }
+        }
 
         private void accept() {
             while (!closed) {
@@ -145,7 +189,7 @@ class TransferLink implements Closeable {
                 s.setSoTimeout(10 * 60 * 1000);
                 while (!closed) l.write(ANSWER, handler.answer(l.read(ASK)));
             } catch (Exception ignored) {
-                // 끊기면 받는 폰이 QR을 다시 찍어 이어 받는다
+                // 끊기면 받는 폰이 번호를 다시 넣어 이어 받는다
             } finally {
                 open.remove(s);
                 try { s.close(); } catch (IOException ignored) { }

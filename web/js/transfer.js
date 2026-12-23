@@ -1,17 +1,23 @@
-// 폰끼리 옮기기 화면: [보내기]는 QR을 띄우고 기다리고, [받기]는 카메라로 QR을 찍어 이어진다.
+// 폰끼리 옮기기 화면: [보내기]는 숫자 8자리를 띄우고 기다리고, [받기]는 그 숫자를 넣어 이어진다 (카메라를 쓰지 않는다).
 // 두 폰은 핫스팟이나 같은 와이파이로 직접 이어진다(TransferPlugin). 인터넷은 쓰지 않는다.
 import { native, Transfer, toBase64, fromBase64, keepAwake } from './platform.js';
 import { sender, receive } from './merge.js';
-import qrcode from './vendor/qrcode.js';
-import jsQR from './vendor/jsqr.js';
 
-const MARK = 'NAISUP1';
 let C = null, h = null;
-const T = { mode: null, note: '', phase: '', p: null, addrs: '', port: 0, key: '', timer: 0, stream: null, scan: 0, listen: null, drop: null, run: 0 };
+const T = { mode: null, note: '', phase: '', p: null, addrs: '', code: '', typed: '', timer: 0, listen: null, drop: null, run: 0 };
 const num = (n) => Number(n || 0).toLocaleString('ko-KR');
 const mb = (n) => (n / 1048576 >= 1000 ? `${(n / 1073741824).toFixed(1)}GB` : `${Math.max(1, Math.round(n / 1048576))}MB`);
 // 앱(폰)에서는 플러그인, 시험할 때는 시험용 연결을 쓴다
 const net = () => (globalThis.__mock && globalThis.__transfer) || (native ? Transfer : null);
+
+// 숫자를 연결 열쇠로 바꾼다. 일부러 오래 걸리게 해서 숫자를 하나씩 넣어 보는 것을 막는다
+async function keyOf(code) {
+  const b = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', b.encode(code), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: b.encode('nai-supporter-transfer'), iterations: 300000 }, k, 128);
+  return [...new Uint8Array(bits)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+const spaced = (c) => c.replace(/(\d{4})(?=\d)/g, '$1 ');
 
 export function initTransfer(ctx) { C = ctx; h = ctx.h; }
 
@@ -27,18 +33,17 @@ export function transferCard() {
 
 function open(mode) {
   if (!net()) { C.toast('폰 앱에서만 쓸 수 있어요'); return; }
-  Object.assign(T, { mode, note: '', phase: mode === 'send' ? 'qr' : 'scan', p: null, addrs: '' });
+  Object.assign(T, { mode, note: '', phase: mode === 'send' ? 'code' : 'type', p: null, addrs: '' });
   T.run++;
   keepAwake(true);
   draw();
-  if (mode === 'send') startSend(); else startScan();
+  if (mode === 'send') startSend(); else document.querySelector('.tr-in').focus();
 }
 async function close() {
   const reload = T.phase === 'done' && T.mode === 'take';
   T.run++;
   T.mode = null;
   clearInterval(T.timer);
-  stopCam();
   for (const l of [T.listen, T.drop]) try { (await l)?.remove?.(); } catch { /* 없음 */ }
   T.listen = T.drop = null;
   net()?.close().catch(() => {});
@@ -57,7 +62,7 @@ export function transferBack() {
 async function startSend() {
   const run = T.run, n = net();
   try {
-    T.key = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    T.code = [...crypto.getRandomValues(new Uint32Array(8))].map((n) => n % 10).join('');
     const answer = sender((x) => {
       if (T.run !== run || T.phase === 'done') return;
       if (x.finished) { T.phase = 'done'; clearInterval(T.timer); draw(); return; }
@@ -70,12 +75,12 @@ async function startSend() {
       n.reply({ id, data: toBase64(out) }).catch(() => {});
     });
     await T.listen;
-    // 받다가 끊기면 QR로 돌아가 다시 찍을 수 있게 한다
-    T.drop = n.addListener('drop', () => { if (T.run === run && T.phase === 'busy') { T.phase = 'qr'; draw(); } });
-    T.port = (await n.serve({ key: T.key })).port;
+    // 받다가 끊기면 번호 화면으로 돌아가 다시 받을 수 있게 한다
+    T.drop = n.addListener('drop', () => { if (T.run === run && T.phase === 'busy') { T.phase = 'code'; draw(); } });
+    await n.serve({ key: await keyOf(T.code) });
     const look = async () => {
       const list = (await n.addresses()).list || [];
-      if (T.run !== run || T.phase !== 'qr' || T.addrs === list.join(',')) return;
+      if (T.run !== run || T.phase !== 'code' || T.addrs === list.join(',')) return;
       T.addrs = list.join(',');
       draw();
     };
@@ -83,67 +88,18 @@ async function startSend() {
     if (T.run === run) T.timer = setInterval(() => look().catch(() => {}), 1500);
   } catch (e) { if (T.run === run) { T.phase = 'fail'; T.note = String(e?.message || e); draw(); } }
 }
-function qrCanvas(text) {
-  const q = qrcode(0, 'M');
-  q.addData(text, 'Alphanumeric');   // 숫자·대문자만 써서 칸이 큼직하다
-  q.make();
-  const n = q.getModuleCount(), k = 8, pad = 4, c = h('canvas', { class: 'tr-qr', 'aria-label': '받는 폰으로 찍을 QR', role: 'img' });
-  c.width = c.height = (n + pad * 2) * k;
-  const x = c.getContext('2d');
-  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-  x.fillStyle = '#000';
-  for (let r = 0; r < n; r++) for (let i = 0; i < n; i++) if (q.isDark(r, i)) x.fillRect((i + pad) * k, (r + pad) * k, k, k);
-  return c;
-}
-
 // ---------------------------------------------------------------- 받기
-function stopCam() {
-  clearTimeout(T.scan);
-  for (const t of T.stream?.getTracks() || []) t.stop();
-  T.stream = null;
-}
-async function startScan() {
-  const run = T.run;
-  T.phase = 'scan';
-  draw();
-  try {
-    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-    if (T.run !== run) { for (const t of s.getTracks()) t.stop(); return; }
-    T.stream = s;
-  } catch {
-    if (T.run !== run) return;
-    T.phase = 'fail';
-    T.note = '카메라를 켜지 못했어요. 폰 설정 → 애플리케이션 → NAI 서포터 → 권한에서 카메라를 허용해 주세요.';
-    draw();
-    return;
-  }
-  const v = document.querySelector('.tr-cam');
-  v.srcObject = T.stream;
-  v.play().catch(() => {});
-  const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
-  let turn = 0;
-  const look = () => {
-    if (T.run !== run || T.phase !== 'scan') return;
-    if (v.videoWidth) {
-      // 크기를 바꿔 가며 읽는다: 줄이면 잡티가 뭉개지고, 원래 크기는 멀리 있는 QR에 좋다
-      const k = Math.min(1, [800, 540, 1280][turn++ % 3] / Math.max(v.videoWidth, v.videoHeight));
-      c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
-      x.drawImage(v, 0, 0, c.width, c.height);
-      const r = jsQR(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: 'dontInvert' });
-      const m = r?.data?.split(':');
-      if (m?.[0] === MARK && m.length === 4) { stopCam(); take(m); return; }
-    }
-    T.scan = setTimeout(look, 120);
-  };
-  look();
-}
-async function take([, port, key, addrs]) {
+async function take() {
+  if (T.phase !== 'type' || T.typed.length !== 8) return;
   const run = T.run, n = net();
   T.phase = 'busy';
-  T.p = { stage: '연결하는 중' };
+  T.p = { stage: '보내는 폰을 찾는 중' };
   draw();
   try {
-    try { await n.connect({ addrs: addrs.split('/'), port: Number(port), key: key.toLowerCase() }); } catch { throw new Error('보내는 폰을 찾지 못했어요. 한 폰의 핫스팟에 다른 폰이 연결돼 있는지 확인하고 다시 찍어 주세요.'); }
+const key = await keyOf(T.typed);
+    try { await n.connect({ key }); } catch (e) {
+      throw new Error(/no-wifi/.test(e?.message) ? '이 폰이 핫스팟에 연결돼 있지 않아요. 한 폰의 핫스팟에 다른 폰의 와이파이를 연결해 주세요.' : '보내는 폰을 찾지 못했어요. 번호가 맞는지, 두 폰이 핫스팟으로 이어져 있는지, 보내는 폰에 번호가 떠 있는지 확인해 주세요.');
+    }
     const ask = async (q) => {
       if (T.run !== run) throw new Error('그만뒀어요');
       const b = fromBase64((await n.ask({ ask: JSON.stringify(q) })).data);
@@ -178,10 +134,15 @@ function draw() {
   if (!T.mode) return;
   const send = T.mode === 'send';
   const body = {
-    qr: () => (T.addrs
-      ? [qrCanvas([MARK, T.port, T.key.toUpperCase(), T.addrs.replaceAll(',', '/')].join(':')), h('p', {}, '받는 폰에서 [받기]를 누르고 이 QR을 찍어 주세요.')]
-      : [h('p', { class: 'tr-big' }, '먼저 두 폰을 연결해 주세요'), h('p', {}, '한 폰에서 핫스팟을 켜고 다른 폰의 와이파이를 거기에 연결하면 여기에 QR이 떠요.')]),
-    scan: () => [h('video', { class: 'tr-cam', playsinline: true, muted: true }), h('p', {}, '보내는 폰의 QR을 화면에 담아 주세요.')],
+    code: () => (T.addrs
+      ? [h('p', {}, '받는 폰에서 [받기]를 누르고 이 번호를 넣어 주세요.'), h('p', { class: 'tr-code' }, spaced(T.code))]
+      : [h('p', { class: 'tr-big' }, '먼저 두 폰을 연결해 주세요'), h('p', {}, '한 폰에서 핫스팟을 켜고 다른 폰의 와이파이를 거기에 연결하면 여기에 번호가 떠요.')]),
+    type: () => {
+      const go = h('button', { class: 'btn primary', disabled: T.typed.length !== 8, onclick: take }, '받기 시작');
+      return [h('p', {}, '보내는 폰에 뜬 숫자 8자리를 넣어 주세요.'),
+        h('input', { class: 'tr-in', type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: '0000 0000', 'aria-label': '숫자 8자리', value: spaced(T.typed),
+          oninput: (e) => { T.typed = e.target.value.replace(/\D/g, '').slice(0, 8); e.target.value = spaced(T.typed); go.disabled = T.typed.length !== 8; }, onkeydown: (e) => { if (e.key === 'Enter') take(); } }), go];
+    },
     busy: () => [h('p', { class: 'tr-big tr-line', 'aria-live': 'polite' }, line(T.p)), h('div', { class: 'tr-bar' }, h('i')), h('p', { class: 'muted' }, '끝날 때까지 두 폰 모두 이 화면을 켜 두세요. 끊겨도 다시 하면 받은 그림은 건너뛰고 이어져요.')],
     done: () => [h('p', { class: 'tr-big' }, send ? '다 보냈어요' : '다 받았어요'), T.note ? h('p', {}, T.note) : null],
     fail: () => [h('p', { class: 'tr-big' }, '옮기지 못했어요'), h('p', {}, T.note)],

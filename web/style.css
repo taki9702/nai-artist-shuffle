@@ -881,7 +881,7 @@ html.cover .sticky-go { padding-top: 2px; } html.cover .sticky-go .btn { min-hei
 .tr-body { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; font-size: 17px; }
 .tr-body p { margin: 0; max-width: 420px; }
 .tr-big { font-size: 21px; font-weight: 700; }
-.tr-qr { width: min(86vw, 60vh, 420px); height: auto; border-radius: 10px; }
-.tr-cam { width: min(100%, 520px); max-height: 60vh; object-fit: cover; border-radius: 12px; background: #000; }
+.tr-code { font-size: clamp(40px, 14vw, 64px); font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tr input.tr-in { width: min(100%, 320px); font-size: 34px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
 .tr-bar { width: min(100%, 420px); height: 10px; border-radius: 5px; background: var(--panel2); overflow: hidden; }
 .tr-bar i { display: block; height: 100%; width: 0; background: var(--accent); }

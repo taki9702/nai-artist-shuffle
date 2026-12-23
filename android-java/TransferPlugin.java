@@ -2,8 +2,11 @@ package __PKG__;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.util.Base64;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -22,13 +25,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CompletionService;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -49,24 +48,17 @@ public class TransferPlugin extends Plugin {
     }
 
     // 와이파이·핫스팟의 주소만 (통신사 데이터망·VPN 제외)
-    private static List<InterfaceAddress> local() {
-        List<InterfaceAddress> out = new ArrayList<>();
+    private static List<InetAddress> local() {
+        List<InetAddress> out = new ArrayList<>();
         try {
             for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!n.isUp() || n.isLoopback() || n.isPointToPoint()) continue;
                 String name = String.valueOf(n.getName());
                 if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp") || name.startsWith("dummy") || name.startsWith("tun") || name.startsWith("clat") || name.startsWith("v4-")) continue;
-                for (InterfaceAddress a : n.getInterfaceAddresses()) if (a.getAddress() instanceof Inet4Address && a.getAddress().isSiteLocalAddress()) out.add(a);
+                for (InterfaceAddress a : n.getInterfaceAddresses()) if (a.getAddress() instanceof Inet4Address && a.getAddress().isSiteLocalAddress()) out.add(a.getAddress());
             }
         } catch (Exception ignored) { }
         return out;
-    }
-
-    private static boolean sameNet(InterfaceAddress a, InetAddress to) {
-        byte[] x = a.getAddress().getAddress(), y = to.getAddress();
-        if (x.length != y.length) return false;
-        for (int i = 0; i < a.getNetworkPrefixLength(); i++) if (((x[i / 8] ^ y[i / 8]) & (0x80 >> (i % 8))) != 0) return false;
-        return true;
     }
 
     private void closeAll() {
@@ -90,20 +82,18 @@ public class TransferPlugin extends Plugin {
                 closeAll();
                 TransferLink.Server s = new TransferLink.Server(unhex(key), this::fromWeb, () -> notifyListeners("drop", new JSObject()));
                 server = s;
-                JSObject r = new JSObject();
-                r.put("port", s.port());
-                call.resolve(r);
+                call.resolve();
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));
             }
         });
     }
 
-    // 지금 이 폰의 와이파이·핫스팟 주소 (핫스팟을 나중에 켜도 QR이 따라가게 자주 물어본다)
+    // 지금 이 폰의 와이파이·핫스팟 주소 (핫스팟을 나중에 켜도 화면이 따라가게 자주 물어본다)
     @PluginMethod
     public void addresses(PluginCall call) {
         JSArray list = new JSArray();
-        for (InterfaceAddress a : local()) list.put(a.getAddress().getHostAddress());
+        for (InetAddress a : local()) list.put(a.getHostAddress());
         JSObject r = new JSObject();
         r.put("list", list);
         call.resolve(r);
@@ -143,38 +133,44 @@ public class TransferPlugin extends Plugin {
     }
 
     // ---------------------------------------------------------------- 받는 폰
-    // 인터넷이 안 되는 핫스팟에 붙으면 안드로이드가 앱의 연결을 모바일 데이터로 보낼 수 있어서, 와이파이로 못 박은 길까지 한꺼번에 시도한다.
+    // 이 폰이 붙어 있는 핫스팟·와이파이 안에서 보내는 폰을 찾는다 (핫스팟을 켠 폰의 주소부터).
+    // 인터넷이 안 되는 핫스팟에 붙으면 안드로이드가 앱의 연결을 모바일 데이터로 보낼 수 있어서, 와이파이로 못 박은 길로도 시도한다.
     @PluginMethod
     public void connect(PluginCall call) {
-        final JSArray addrs = call.getArray("addrs", new JSArray());
-        final int port = call.getInt("port", 0);
         final String keyHex = call.getString("key", "");
         pool.execute(() -> {
             try {
                 closeAll();
-                final byte[] key = unhex(keyHex);
-                CompletionService<TransferLink> cs = new ExecutorCompletionService<>(pool);
-                List<Future<TransferLink>> all = new ArrayList<>();
+                List<TransferLink.Door> first = new ArrayList<>();
+                List<TransferLink.Door> rest = new ArrayList<>();
                 ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
-                for (int i = 0; i < addrs.length(); i++) {
-                    final String host = addrs.getString(i);
-                    final InetAddress to = InetAddress.getByName(host);
-                    List<Callable<Socket>> ways = new ArrayList<>();
+                for (InetAddress me : local()) {
+                    Network wifi = null;
+                    List<String> gates = new ArrayList<>();
                     for (Network n : cm.getAllNetworks()) {
                         NetworkCapabilities nc = cm.getNetworkCapabilities(n);
-                        if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) ways.add(() -> { Socket s = new Socket(); n.bindSocket(s); return s; });
+                        LinkProperties lp = cm.getLinkProperties(n);
+                        if (nc == null || lp == null || !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                        for (LinkAddress a : lp.getLinkAddresses()) if (me.equals(a.getAddress())) wifi = n;
+                        if (n.equals(wifi)) for (RouteInfo r : lp.getRoutes()) if (r.getGateway() instanceof Inet4Address && !r.getGateway().isAnyLocalAddress()) gates.add(r.getGateway().getHostAddress());
                     }
-                    for (InterfaceAddress a : local()) if (sameNet(a, to)) ways.add(() -> { Socket s = new Socket(); s.bind(new InetSocketAddress(a.getAddress(), 0)); return s; });
-                    ways.add(Socket::new);
-                    for (Callable<Socket> w : ways) all.add(cs.submit(() -> TransferLink.connect(w.call(), host, port, key, 6000)));
+                    final Network net = wifi;
+                    String mine = me.getHostAddress();
+                    String head = mine.substring(0, mine.lastIndexOf('.') + 1);
+                    for (int i = 1; i < 255; i++) {
+                        String host = head + i;
+                        if (host.equals(mine)) continue;
+                        List<TransferLink.Door> to = gates.contains(host) ? first : rest;
+                        if (net != null) to.add(new TransferLink.Door(host, () -> { Socket s = new Socket(); net.bindSocket(s); return s; }));
+                        else to.add(new TransferLink.Door(host, () -> { Socket s = new Socket(); s.bind(new InetSocketAddress(me, 0)); return s; }));
+                    }
                 }
-                TransferLink won = null;
-                for (int i = 0; i < all.size(); i++) {
-                    TransferLink l;
-                    try { l = cs.take().get(); } catch (java.util.concurrent.ExecutionException e) { continue; }
-                    if (won == null) { won = l; link = l; call.resolve(); } else l.close();
-                }
-                if (won == null) call.reject("연결하지 못했어요");
+                first.addAll(rest);
+                if (first.isEmpty()) { call.reject("no-wifi"); return; }
+                TransferLink l = TransferLink.find(first, unhex(keyHex));
+                if (l == null) { call.reject("not-found"); return; }
+                link = l;
+                call.resolve();
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));
             }

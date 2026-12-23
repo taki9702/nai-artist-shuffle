@@ -84,10 +84,8 @@ const perms = [
   '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />',
   '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
   '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
-  // 폰끼리 전송: QR 찍기(카메라)와 핫스팟 연결 고르기
-  '<uses-permission android:name="android.permission.CAMERA" />',
+  // 폰끼리 전송: 핫스팟 연결 고르기
   '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
-  '<uses-feature android:name="android.hardware.camera" android:required="false" />',
 ];
 for (const p of perms) if (!manifest.includes(p.split('"')[1])) manifest = manifest.replace(/(<manifest[^>]*>)/, `$1\n    ${p}`);
 // the service that keeps the app running (with its notification) while images are made in the background
