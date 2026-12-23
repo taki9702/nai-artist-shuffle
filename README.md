@@ -32,6 +32,9 @@ https://github.com/taki9702/nai-artist-shuffle/releases/latest/download/NAI-Supp
 
 태그 자동완성 사전(`web/data/tags.json`)은 단부루 태그 CSV에서 `python3 scripts/make-tags.py <CSV 폴더> web/data/tags.json`으로 만든다.
 
+'상황 뽑기 · 태그 사전' 모드(`web/js/tscene.js`)는 상황 뽑기(`web/js/scene.js`)를 복사해 만든 파일이라 직접 고치지 않는다. scene.js를 고친 뒤 `node scripts/make-tscene.mjs`로 다시 만든다(바꿀 글자 수가 안 맞으면 멈춘다). 프롬프트·설정(kv `tscene`), 기록(저장소 `tgens`, 키 `t…`), 노트(`tnotes`), 레퍼런스(`trefs`, `tref_`, `gen/tref`)를 원래 상황 뽑기와 따로 쓴다. 처음 열 때만 지금 상황 뽑기의 프롬프트·캐릭터 칸·설정을 복사한다.
+태그 사전 창(`web/js/tagdict.js`)의 데이터(`web/data/tagdict.json`)는 `python3 -I scripts/make-tagdict.py <검색통합_전체.csv> web/data/tagdict.json`으로 만든다(일반 태그, 큰 탭 = 대분류, 안쪽 묶음 = 소분류). 체크 상태는 프롬프트 글에서 읽고, 직접 더하거나 고친 태그는 kv `tdict`에 둔다.
+
 작가 도감 목록(`web/data/artists.json`)은 `python3 -I scripts/make-artists.py <작가 목록> web/data/tags.json web/data/artists.json`으로 만든다.
 
 ## 출처

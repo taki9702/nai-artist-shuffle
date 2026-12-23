@@ -1,10 +1,10 @@
 // 폰끼리 옮기기: 보내는 폰이 내줄 것(snapshot·sender)과 받는 폰이 합치는 방법(receive).
-// 옮기는 것: 작가 도감(분류·탭·노트·작태), 상황·캐릭터 노트, 뽑은 그림과 기록(상황 뽑기·도감·셔플·CG 묶음·레퍼런스)과 거기 붙은 평가·폴더.
+// 옮기는 것: 작가 도감(분류·탭·노트·작태), 상황·캐릭터 노트, 뽑은 그림과 기록(상황 뽑기·태그 사전 모드·도감·셔플·CG 묶음·레퍼런스)과 거기 붙은 평가·폴더, 태그 사전에서 고친 태그.
 // 안 옮기는 것: 설정, API 키, 쓰던 프롬프트. 겹치면 나중에 고친 쪽을 남기고, 이미 있는 그림은 건너뛴다. 아무것도 지우지 않는다.
 import * as store from './store.js';
 import { DEFAULT_FAVS } from './defaults.js';
 
-const KV = ['atlasCats', 'atlasNotes', 'atlasMixes', 'notes', 'favs', 'styleMeta', 'folders', 'cgSets', 'refs'];
+const KV = ['atlasCats', 'atlasNotes', 'atlasMixes', 'notes', 'favs', 'styleMeta', 'folders', 'cgSets', 'refs', 'tnotes', 'trefs', 'tdict'];
 const PART = 2 * 1024 * 1024;   // 한 번에 주고받는 크기
 const arr = (x) => (Array.isArray(x) ? x : []);
 const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
@@ -19,6 +19,7 @@ async function snapshot() {
   return {
     kv, runs, marks: await store.markList(),
     gens: (await store.genList()).filter((g) => g.status === 'done' && g.imgId),
+    tgens: (await store.tgenList()).filter((g) => g.status === 'done' && g.imgId),
     dgens: (await store.dgenList()).filter((g) => g.status === 'done' && g.imgId),
     images: await store.storeKeys('images'),
   };
@@ -141,6 +142,14 @@ export async function merge(them) {
   const old = arr(kv.notes);
   const thumbs = new Set(old.map((x) => x.thumb).filter(Boolean));
   out.notes = notes([...old], arr(t.notes));
+  // 상황 뽑기 · 태그 사전 모드의 노트
+  const told = arr(kv.tnotes);
+  const tthumbs = new Set(told.map((x) => x.thumb).filter(Boolean));
+  out.tnotes = notes([...told], arr(t.tnotes));
+  // 태그 사전에서 고치거나 더한 태그: 태그마다 나중에 고친 쪽
+  const dict = { tags: { ...obj(obj(kv.tdict).tags) } };
+  for (const [k, x] of Object.entries(obj(obj(t.tdict).tags))) if (x && (!dict.tags[k] || (x.at || 0) > (dict.tags[k].at || 0))) dict.tags[k] = x;
+  out.tdict = dict;
 
   // CG 묶음: 나중에 고친 쪽의 순서를 따르고, 한쪽에만 있는 그림은 끝에 붙인다
   const sets = arr(kv.cgSets);
@@ -174,6 +183,9 @@ export async function merge(them) {
   const refs = arr(kv.refs);
   addNew(refs, arr(t.refs));
   out.refs = refs.sort((a, b) => (b.at || 0) - (a.at || 0));
+  const trefs = arr(kv.trefs);
+  addNew(trefs, arr(t.trefs));
+  out.trefs = trefs.sort((a, b) => (b.at || 0) - (a.at || 0));
 
   // 뽑은 그림 기록
   const add = async (name, mine, theirs) => {
@@ -185,6 +197,7 @@ export async function merge(them) {
     await store.storePutMany(name, put);
   };
   await add('gens', await store.genList(), them.gens);
+  await add('tgens', await store.tgenList(), them.tgens);
   await add('dgens', await store.dgenList(), them.dgens);
   const runs = new Map((await store.runList()).map((r) => [r.id, r])), put = [];
   for (const r of arr(them.runs)) {
@@ -205,5 +218,7 @@ export async function merge(them) {
   // 바뀐 노트의 예전 썸네일과 쓰지 않게 된 썸네일을 치운다
   const used = new Set(out.notes.map((x) => x.thumb));
   for (const k of new Set([...thumbs, ...arr(them.images).filter((x) => x.startsWith('thumb-'))])) if (!used.has(k)) await store.imageDelete(k);
+  const tused = new Set(out.tnotes.map((x) => x.thumb));
+  for (const k of new Set([...tthumbs, ...arr(them.images).filter((x) => x.startsWith('tthumb-'))])) if (!tused.has(k)) await store.imageDelete(k);
   return count;
 }

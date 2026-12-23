@@ -1,15 +1,15 @@
 // 폰 안에 저장: 설정·즐겨찾기(kv), 뽑기 기록(runs), 그림 PNG(images), 상황 뽑기 기록(gens). 모두 IndexedDB.
-// v2(상황 뽑기)에서 gens, v3(작가 도감)에서 marks(작가마다 분류)·dgens(도감에서 뽑은 그림)가 새로 생겼다. 예전 저장소는 그대로 둔다.
+// v2(상황 뽑기)에서 gens, v3(작가 도감)에서 marks(작가마다 분류)·dgens(도감에서 뽑은 그림), v4(상황 뽑기 · 태그 사전)에서 tgens가 새로 생겼다. 예전 저장소는 그대로 둔다.
 const DB_NAME = 'nai-artist-shuffle';
 
 let dbp = null;
 function db() {
   if (!dbp) {
     dbp = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 3);
+      const req = indexedDB.open(DB_NAME, 4);
       req.onupgradeneeded = () => {
         const d = req.result;
-        for (const s of ['kv', 'runs', 'images', 'gens', 'marks', 'dgens']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
+        for (const s of ['kv', 'runs', 'images', 'gens', 'marks', 'dgens', 'tgens']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -50,6 +50,14 @@ export const genPut = (g) => tx('gens', 'readwrite', (s) => s.put(g, g.id));
 export const genDelete = (id) => tx('gens', 'readwrite', (s) => s.delete(id));
 export async function genList() {
   const all = await tx('gens', 'readonly', (s) => s.getAll());
+  return (all || []).sort((a, b) => b.created - a.created || (b.no || 0) - (a.no || 0));
+}
+
+// 상황 뽑기 · 태그 사전 모드의 생성 기록 (원래 상황 뽑기 기록과 따로)
+export const tgenPut = (g) => tx('tgens', 'readwrite', (s) => s.put(g, g.id));
+export const tgenDelete = (id) => tx('tgens', 'readwrite', (s) => s.delete(id));
+export async function tgenList() {
+  const all = await tx('tgens', 'readonly', (s) => s.getAll());
   return (all || []).sort((a, b) => b.created - a.created || (b.no || 0) - (a.no || 0));
 }
 
