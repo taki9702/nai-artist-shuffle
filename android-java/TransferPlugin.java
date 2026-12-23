@@ -88,7 +88,7 @@ public class TransferPlugin extends Plugin {
         pool.execute(() -> {
             try {
                 closeAll();
-                TransferLink.Server s = new TransferLink.Server(unhex(key), this::fromWeb);
+                TransferLink.Server s = new TransferLink.Server(unhex(key), this::fromWeb, () -> notifyListeners("drop", new JSObject()));
                 server = s;
                 JSObject r = new JSObject();
                 r.put("port", s.port());

@@ -104,11 +104,14 @@ class TransferLink implements Closeable {
         private final byte[] key;
         private final Handler handler;
         private final Set<Socket> open = ConcurrentHashMap.newKeySet();
+        private final java.util.concurrent.atomic.AtomicInteger live = new java.util.concurrent.atomic.AtomicInteger();
+        private final Runnable idle;   // 이어져 있던 폰이 모두 끊겼을 때
         private volatile boolean closed = false;
 
-        Server(byte[] key, Handler handler) throws IOException {
+        Server(byte[] key, Handler handler, Runnable idle) throws IOException {
             this.key = key;
             this.handler = handler;
+            this.idle = idle;
             server = new ServerSocket(0);
             Thread t = new Thread(this::accept, "nai-transfer");
             t.setDaemon(true);
@@ -131,10 +134,13 @@ class TransferLink implements Closeable {
         }
 
         private void serve(Socket s) {
+            boolean joined = false;
             try {
                 s.setSoTimeout(10000);
                 TransferLink l = new TransferLink(s, key);
                 if (!Arrays.equals(l.read(ASK), HELLO)) return;
+                live.incrementAndGet();
+                joined = true;
                 l.write(ANSWER, HELLO);
                 s.setSoTimeout(10 * 60 * 1000);
                 while (!closed) l.write(ANSWER, handler.answer(l.read(ASK)));
@@ -143,6 +149,7 @@ class TransferLink implements Closeable {
             } finally {
                 open.remove(s);
                 try { s.close(); } catch (IOException ignored) { }
+                if (joined && live.decrementAndGet() == 0 && !closed) idle.run();
             }
         }
 

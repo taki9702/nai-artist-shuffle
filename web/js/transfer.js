@@ -7,7 +7,7 @@ import jsQR from './vendor/jsqr.js';
 
 const MARK = 'NAISUP1';
 let C = null, h = null;
-const T = { mode: null, note: '', phase: '', p: null, addrs: '', port: 0, key: '', timer: 0, stream: null, scan: 0, listen: null, run: 0 };
+const T = { mode: null, note: '', phase: '', p: null, addrs: '', port: 0, key: '', timer: 0, stream: null, scan: 0, listen: null, drop: null, run: 0 };
 const num = (n) => Number(n || 0).toLocaleString('ko-KR');
 const mb = (n) => (n / 1048576 >= 1000 ? `${(n / 1073741824).toFixed(1)}GB` : `${Math.max(1, Math.round(n / 1048576))}MB`);
 // 앱(폰)에서는 플러그인, 시험할 때는 시험용 연결을 쓴다
@@ -39,8 +39,8 @@ async function close() {
   T.mode = null;
   clearInterval(T.timer);
   stopCam();
-  try { (await T.listen)?.remove?.(); } catch { /* 없음 */ }
-  T.listen = null;
+  for (const l of [T.listen, T.drop]) try { (await l)?.remove?.(); } catch { /* 없음 */ }
+  T.listen = T.drop = null;
   net()?.close().catch(() => {});
   keepAwake(false);
   draw();
@@ -70,6 +70,8 @@ async function startSend() {
       n.reply({ id, data: toBase64(out) }).catch(() => {});
     });
     await T.listen;
+    // 받다가 끊기면 QR로 돌아가 다시 찍을 수 있게 한다
+    T.drop = n.addListener('drop', () => { if (T.run === run && T.phase === 'busy') { T.phase = 'qr'; draw(); } });
     T.port = (await n.serve({ key: T.key })).port;
     const look = async () => {
       const list = (await n.addresses()).list || [];

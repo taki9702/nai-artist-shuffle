@@ -15,7 +15,7 @@ const ScreenAwake = registerPlugin('ScreenAwake');
 export { Filesystem, Capacitor };
 // 앱 전용 플러그인: 화면 켜 두기, 배터리, 알림, 그림 생성 서비스(genEnqueue/genStatus/genAck/genCancel)
 export { ScreenAwake as Gen };
-// 폰끼리 직접 전송(serve/addresses/reply · connect/ask · close, 'ask' 이벤트)
+// 폰끼리 직접 전송(serve/addresses/reply · connect/ask · close, 'ask'·'drop' 이벤트)
 export const Transfer = registerPlugin('Transfer');
 
 // ---------------------------------------------------------------- bytes <-> base64
