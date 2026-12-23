@@ -248,3 +248,8 @@ html.cover .at-lab:not(.rank):not(.wide) .at-lb-pad { order: 1; flex: 1; min-wid
 html.cover .at-lab.wide .at-lb-pad { height: 34vh; }
 html.cover .at-lb-t { font-size: 14px; padding: 3px 8px; }
 html.cover[data-app=atlas] .toast { top: calc(52px + var(--sat)); white-space: normal; max-width: calc(100vw - 24px); }
+
+.at-pad .at-span { grid-column: 1 / -1; }
+.at-pad .at-rk-h { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.at-pickc { padding: 0; border: 0; border-radius: 6px; overflow: hidden; background: var(--at-cell, #1b1b1f); }
+.at-pickc img { width: 100%; height: 100%; object-fit: cover; display: block; }

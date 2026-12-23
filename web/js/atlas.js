@@ -40,7 +40,7 @@ let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 
 let artState = 'none';
 const MARK = new Map();                    // 작가 -> { tag, c: 탭, s: 넘김, f: 즐겨찾기, memo, at }
 let CATS = [], NOTES = [], MIXES = [], D = [];
-const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null, dir: null, dirN: 24, rankDir: null };
+const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null, dir: null, dirN: 24, rankDir: null, addRank: null };
 const Q = { keys: [], cur: null, items: [], busy: false };
 const urls = new Map();
 
@@ -788,21 +788,39 @@ function padAdd() {
   const res = h('div', { class: 'at-pad' });
   const draw = () => {
     const q = UI.q.trim().toLowerCase().replace(/^artist:/, '').replace(/_/g, ' ');
+    // 등급 폴더를 열었으면 그 폴더 그림 중 하나를 골라 작태(작가·가중치)를 그대로 베이스로 쓴다
+    if (UI.addRank && !q) {
+      const l = rankList(UI.addRank);
+      res.replaceChildren(
+        h('div', { class: 'at-rk-h at-span' }, btn('at-sq', icon('back'), () => { UI.addRank = null; draw(); }, { 'aria-label': '등급 폴더로' }), h('b', {}, rankName(UI.addRank)), h('span', { class: 'at-s' }, `${num(l.length)}장 · 눌러서 베이스로`)),
+        ...l.map((g) => btn('at-pickc', thumbImg(g), () => useBase(g), { style: `aspect-ratio:${g.width}/${g.height}`, 'aria-label': shotLabel(g) })),
+        ...(l.length ? [] : [h('p', { class: 'at-s pad at-span' }, '이 등급에 넣은 그림이 없어요.')]));
+      return;
+    }
     if (q) {
       const hit = searchArt(q, 24);
       res.replaceChildren(...(hit.length ? hit.map((t) => btn('at-k', h('span', { class: 'cl2 lat' }, t), () => { addArtists([t]); UI.q = ''; refreshMix(); })) : [h('p', { class: 'at-s pad' }, '찾는 작가가 없어요')]));
       return;
     }
     const src = [['star', n.star], ...CATS.map((c) => [c.id, n[c.id]])].filter(([, c]) => c);
+    const ranks = RANKS.map(([v, name]) => [v, name, rankList(v).length]).filter((x) => x[2]);
     res.replaceChildren(
+      ...ranks.map(([v, name, c]) => btn('at-k rk', [h('span', { class: 'cl2' }, `등급 ${name}`), h('small', {}, `${num(c)}장`)], () => { UI.addRank = v; draw(); })),
       ...src.map(([id, c]) => btn('at-k', [h('span', { class: 'cl2' }, id === 'star' ? '★ 즐겨찾기' : catName(id)), h('small', {}, `${num(c)}명`)], () => { addGroup(id, UI.addN); A.pad = 'art'; UI.artSel = A.mix.artists.length - 1; refreshMix(); })),
       ...MIXES.map((x) => hold(btn('at-k dash', [h('span', { class: 'cl2' }, x.name), h('small', {}, x.q?.name ? `${x.artists.length}명+노트` : `${x.artists.length}명`)], () => { A.mix.artists = JSON.parse(JSON.stringify(x.artists)); A.mix.mode = 'mix'; A.mix.randW = false; if (x.q) setQ(x.q); refreshMix(); C.toast(`저장한 ${x.q?.name ? `작태와 ${x.q.name} 노트` : '작가 조합'}${x.q?.name ? '를' : '을'} 불러왔어요`, 'ok'); }), () => openOver('mixname', { id: x.id }))),
-      ...(src.length || MIXES.length ? [] : [h('p', { class: 'at-s pad' }, '아직 분류한 작가가 없어요. 이름으로 찾거나 분류부터 해 주세요.')]));
+      ...(src.length || MIXES.length || ranks.length ? [] : [h('p', { class: 'at-s pad' }, '아직 분류한 작가가 없어요. 이름으로 찾거나 분류부터 해 주세요.')]));
   };
   draw();
   return h('div', { class: 'at-board grow' },
     h('div', { class: 'at-info' }, h('input', { type: 'search', class: 'at-in sm', placeholder: '작가 이름으로 찾기', value: UI.q, autocapitalize: 'off', oninput: (e) => { UI.q = e.target.value; draw(); } }), btn('at-k sm', '모음에서 고르기', () => { go('col'); UI.sel = new Set(); C.renderView(); })),
     res);
+}
+function useBase(g) {
+  const m = A.mix;
+  m.artists = g.recipe.artists.map((a) => ({ name: a.name, w: a.w }));
+  m.mode = 'mix'; m.randW = false; UI.addRank = null;
+  refreshMix();
+  C.toast(`${rankName(g.rank)} 그림의 작태(작가 ${m.artists.length}명)를 베이스로 넣었어요`, 'ok');
 }
 function searchArt(q, max) {
   const a = [], b = [];
