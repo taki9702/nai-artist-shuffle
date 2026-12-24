@@ -9,6 +9,8 @@ import { REF_KINDS, REF_MAX, REF_ANLAS, refMode, activeRefs, defaultSame, streng
 import { applyAutoText, stripAutoText, addBeforeText } from './autotext.js';
 import { detectCell, pixelSnap } from './pixelsnap.js';
 import * as store from './store.js';
+import { loadT5, countT5 } from './t5count.js';
+import { openDict, dictBack } from './tagdict.js';
 
 let C = null;  // app.js가 넘겨주는 공용 도구 (h, toast, native, Gen, Filesystem, …)
 const h = (...a) => C.h(...a);
@@ -27,8 +29,8 @@ const UI = { snap: 1, h: 0, limit: 20, viewer: null, settingsOpen: false, queueK
 const urls = new Map();
 const LQ = { items: [], busy: false };  // 브라우저 미리보기용 대기열 (폰에서는 생성 서비스가 맡는다)
 
-export const isSceneKey = (k) => /^s\d+_\d+$/.test(String(k));
-const UI_KEYS = ['tab', 'grid', 'hgrid', 'stab', 'open', 'count', 'autocomplete', 'fontSize', 'refKind'];
+export const isSceneKey = (k) => /^[st]\d+_\d+$/.test(String(k));
+const UI_KEYS = ['dictTarget', 'tab', 'grid', 'hgrid', 'stab', 'open', 'count', 'autocomplete', 'fontSize', 'refKind'];
 const snapshot = () => { const o = JSON.parse(JSON.stringify(SC)); for (const k of UI_KEYS) delete o[k]; return o; };
 
 let saveTimer;
@@ -41,6 +43,7 @@ const putGen = (g) => store.genPut(g).catch(() => {});
 export function initScene(ctx) { C = ctx; }
 
 export async function loadScene() {
+  await mergeTagScene().catch((e) => C.toast(`태그 사전 모드 기록을 합치지 못했어요: ${e?.message || e}`, 'bad'));
   const saved = await store.kvGet('scene');
   if (saved && typeof saved === 'object') Object.assign(SC, DEF, saved);
   else Object.assign(SC, DEF, C.defaults());
@@ -182,7 +185,7 @@ function editor({ get, set, placeholder, id, head, fill }) {
     refresh();
     ta.focus();
   };
-  ta.addEventListener('input', () => { set(ta.value); refresh(); suggest(); });
+  ta.addEventListener('input', () => { set(ta.value); refresh(); suggest(); tokSoon(); });
   ta.addEventListener('click', suggest);
   ta.addEventListener('blur', () => setTimeout(() => { sug.hidden = true; }, 150));
   refresh();
@@ -307,6 +310,7 @@ export function viewScene() {
     tabs,
     h('div', { class: 'sc-toolbar' },
       h('button', { type: 'button', class: 'btn small', onclick: openNotes }, '📒 노트'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => openDict(DICT) }, '📖 태그 사전'),
       h('label', { class: 'btn small file-btn' }, '🖼 가져오기', h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => importToHistory(e.target.files, e.target) })),
       h('span', { class: 'muted small', id: 'sc-count' }),
       h('div', { class: 'seg' }, [1, 2, 3].map((n) => h('button', { type: 'button', class: `seg-b${grid === n ? ' on' : ''}`, onclick: () => { if (hist) SC.hgrid = n; else SC.grid = n; save(); C.renderView(); } }, n === 1 ? '크게' : `${n}열`))),
@@ -724,6 +728,7 @@ export function renderSheet(rebuild = false) {
     settingsBlock(),
     h('div', { class: 'row wrap gap6 sc-tools' },
       h('button', { type: 'button', class: 'btn small', onclick: openNotes }, '📒 노트'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => openDict(DICT) }, '📖 태그 사전'),
       h('label', { class: 'btn small file-btn' }, 'PNG에서 불러오기', h('input', { type: 'file', accept: 'image/png', hidden: true, onchange: (e) => importPng(e.target.files?.[0], e.target) })),
       C.confirmBtn('프롬프트 비우기', '한 번 더', () => { SC.prompt = ''; SC.negative = ''; SC.chars = []; SC.refs = []; save(); renderSheet(true); }, 'btn small ghost danger')));
   // 입력 중에는 생성 줄을 숨겨 키보드 위 공간을 프롬프트 칸에 준다
@@ -798,7 +803,32 @@ function promptBlock() {
     head: edTabs(SC.tab, (v) => { SC.tab = v; save(); renderSheet(true); }, [fontBtns(), fsBtn]) });
   editors.push(ed);
   const ucNote = isUc && sceneEffective(SC).ucPreset !== 'none' ? h('p', { class: 'muted small' }, `UC 프리셋(${UC_PRESETS.find(([k]) => k === SC.ucPreset)?.[1]}) 문구가 앞에 붙어요.`) : null;
-  return h('section', { class: 'sc-sec sc-main' }, ed, ucNote);
+  TOK = h('div', { class: 'sc-tok', role: 'status', 'aria-live': 'polite' }, h('div', { class: 'sc-tok-bar' }, h('i')), h('span', { class: 'sc-tok-n' }, '토큰 세는 중…'));
+  updTok();
+  return h('section', { class: 'sc-sec sc-main' }, ed, TOK, ucNote);
+}
+
+// ---------------------------------------------------------------- 토큰 게이지
+// NAI 문서: V4·V4.5는 베이스 + 캐릭터 프롬프트를 합쳐 T5 토큰 약 512개, V5 Full은 약 1471개, V5 Curated는 약 703개까지 읽는다.
+let TOK = null, tokTimer = 0;
+const tokLimit = (model) => (model === 'nai-diffusion-5-full' ? 1471 : model === 'nai-diffusion-5-curated' ? 703 : 512);
+function tokSoon() { clearTimeout(tokTimer); tokTimer = setTimeout(updTok, 150); }
+function updTok() {
+  const el = TOK;
+  if (!el) return;
+  const n = countT5('');
+  if (n === null) { loadT5().then(updTok).catch(() => { el.querySelector('.sc-tok-n').textContent = '토큰 수를 셀 수 없어요'; }); return; }
+  const uc = SC.tab === 'uc';
+  const chars = SC.chars.filter((c) => c.enabled !== false);
+  const base = countT5(uc ? SC.negative : SC.prompt);
+  const ch = chars.reduce((t, c) => t + countT5(uc ? c.uc : c.prompt), 0);
+  const total = base + ch, max = tokLimit(SC.model);
+  el.classList.toggle('warn', total > max * 0.9 && total <= max);
+  el.classList.toggle('over', total > max);
+  el.querySelector('i').style.width = `${Math.min(100, (total / max) * 100)}%`;
+  el.querySelector('.sc-tok-n').textContent = `${uc ? '제외 ' : ''}토큰 ${total.toLocaleString('ko-KR')} / 약 ${max.toLocaleString('ko-KR')}${chars.length ? ` (베이스 ${base} + 캐릭터 ${ch})` : ''}`;
+  let msg = el.querySelector('.sc-tok-msg');
+  if (total > max) { if (!msg) { msg = h('span', { class: 'sc-tok-msg' }); el.append(msg); } msg.textContent = `약 ${max}개를 넘은 뒷부분은 모델이 읽지 못해요`; } else msg?.remove();
 }
 
 // 큰 프롬프트 칸 높이: 시트에 남은 높이만큼 (아래 캐릭터 칸 제목이 살짝 보이게 남긴다).
@@ -1665,6 +1695,7 @@ function thumbPicker(x) {
 
 // ---------------------------------------------------------------- 뒤로 가기
 export function sceneBack() {
+  if (dictBack()) return true;
   if (Z.open) { closeSize(false); return true; }
   if (P.open) { closePos(); return true; }
   if (R.open) { closeRefs(); return true; }
@@ -1693,6 +1724,16 @@ document.addEventListener('keydown', (e) => {
 
 // EXIF 제거 화면에서 고를 수 있게: 다 받은 그림 목록 (최신이 앞)
 export function sceneImages() { return doneList().map((g) => ({ id: g.id, imgId: g.imgId })); }
+// 업스케일·도구 모드의 '기록에서 고르기': 다 된 상황 뽑기 그림(합친 태그 사전 기록 포함), 최근 것부터
+export function sceneRecords() { return doneList(); }
+// 갤러리 그림의 NAI 생성 정보 → 설정·시드 (없으면 지금 설정에 빈 프롬프트)
+export async function galleryMeta(file) {
+  let params = { ...snapshot(), prompt: '', refs: [], transparent: false }, seed = 0;
+  try { const t = await readPngText(file); if (t.Comment) { const m = JSON.parse(t.Comment); params = metaParams(m); seed = Number(m.seed) || 0; } } catch { /* PNG가 아니거나 정보 없음 */ }
+  return { params, seed };
+}
+export const toolBusy = () => T.open || T.maskOpen;
+export { imageSize as sceneImageSize };
 
 // ================================================================ 그림 도구 (업스케일·Enhance·이미지 투 이미지·변형·인페인트·Director)
 // 기록 탭의 예전 그림이나 갤러리에서 가져온 그림에 쓴다. 결과는 기록에 새 묶음으로 쌓이고 원본은 그대로 둔다.
@@ -1727,7 +1768,7 @@ const INPAINT_MODEL = {
   'nai-diffusion-4-5-curated': 'nai-diffusion-4-5-curated-inpainting', 'nai-diffusion-4-full': 'nai-diffusion-4-full-inpainting',
 };
 const MAX_PIXELS = 3145728;
-const T = { open: false, g: null, tool: 'upscale', o: {}, confirm: false, mask: null, busy: false };
+const T = { open: false, g: null, tool: 'upscale', o: {}, confirm: false, mask: null, busy: false, host: null };
 let TOOL_COSTS = {};
 store.kvGet('toolCosts').then((v) => { if (v && typeof v === 'object') TOOL_COSTS = v; }).catch(() => {});
 const r64 = (x) => Math.max(64, Math.round(x / 64) * 64);
@@ -2000,9 +2041,10 @@ async function runPixelSnap(g, o) {
   try {
     const { out, k } = await snapResult(g, o);
     const c = snapCanvas(out, k);
-    const ts = Date.now(), id = `s${ts}_0`;
+    const ts = Date.now(), id = T.host ? T.host.newId(ts, 0) : `s${ts}_0`;
     await store.imagePut(id, await canvasPng(c));
     const r = { id, no: 0, created: ts, status: 'done', seed: g.seed, params: g.params, width: c.width, height: c.height, error: '', imgId: id, tool: 'pixel-snap', toolLabel: 'Pixel Snap', source: g.id, toolOpts: o };
+    if (T.host) { await T.host.add([r]); closeTools(); C.toast('Pixel Snap을 마쳤어요', 'ok'); return; }
     G.unshift(r);
     putGen(r);
     closeTools();
@@ -2027,17 +2069,30 @@ async function runTool() {
   try { specs = await buildToolJobs(g, tool, o); } catch (e) { T.busy = false; renderTools(); C.toast(e?.message || String(e), 'bad'); return; }
   const ts = Date.now();
   // 실제 비용 재기: 다른 작업이 안 돌 때만 (앞뒤 잔액 차이)
-  if (!busyCount() && !globalThis.__mock) {
+  if (!T.host && !busyCount() && !globalThis.__mock) {
     await C.refreshSub();
     const before = anlasOf(C.sub());
     if (before != null) pendingCost.set(ts, { before, tool });
   }
   const label = tool === 'enhance' && o.level === 'max' ? 'Enhance Max✨' : tool === 'emotion' ? `표정: ${EMOTIONS.find(([k]) => k === o.emotion)?.[1] || o.emotion}` : TOOL_LABEL[tool];
   const recs = specs.map((sp, i) => ({
-    id: `s${ts}_${i}`, no: i, created: ts, status: 'wait', seed: sp.seed ?? (sp.body?.parameters?.seed ?? g.seed ?? 0),
+    id: T.host ? T.host.newId(ts, i) : `s${ts}_${i}`, no: i, created: ts, status: 'wait', seed: sp.seed ?? (sp.body?.parameters?.seed ?? g.seed ?? 0),
     params: sp.params || g.params, width: sp.size[0], height: sp.size[1], error: '', imgId: null,
     tool, toolLabel: label, source: g.id, toolOpts: o,
   }));
+  if (T.host) {
+    // 업스케일·도구 모드: 그쪽 기록에만 넣는다
+    const host = T.host;
+    await host.add(recs);
+    try {
+      if (C.native) await enqueueToolNative(recs, specs, false);
+      else host.local(recs, specs);
+    } catch (e) { host.fail(recs, e); C.toast(`도구를 시작하지 못했어요: ${e?.message || e}`, 'bad'); }
+    T.busy = false;
+    closeTools();
+    C.toast(`${label} 작업을 넣었어요`, 'ok');
+    return;
+  }
   G.unshift(...recs.slice().reverse());
   for (const r of recs) putGen(r);
   try {
@@ -2060,32 +2115,36 @@ async function runTool() {
 async function writeIn(path, blob) {
   await C.Filesystem.writeFile({ path, directory: 'DATA', data: C.toBase64(new Uint8Array(await blob.arrayBuffer())), recursive: true });
 }
-async function enqueueToolNative(recs, specs) {
-  const jobs = [];
-  for (let i = 0; i < recs.length; i++) {
-    const r = recs[i], sp = specs[i];
-    const parts = [];
-    for (const [name, blob] of Object.entries(sp.files || {})) {
-      const path = `gen/in/${r.id}_${name}.png`;
-      await writeIn(path, blob);
-      parts.push({ name, path, type: 'image/png' });
-    }
-    const job = { key: r.id, url: sp.url || `${IMG_HOST}/ai/generate-image`, body: JSON.stringify(sp.body), parts, tool: true };
-    if (sp.director) {
-      // 먼저 JSON + base64, 거절되면 multipart
-      const imagePart = parts.find((p) => p.name === 'image');
-      const jsonBody = { ...sp.body };
-      delete jsonBody.image;
-      job.body = JSON.stringify(jsonBody);
-      job.parts = [];
-      job.inline = { field: 'image', path: imagePart.path };
-      job.alt = { body: JSON.stringify(sp.body), parts };
-    }
-    jobs.push(job);
-  }
-  UI.queueKeys = [...UI.queueKeys, ...recs.map((r) => r.id)];
+// own=false: 다른 모드의 작업 (상황 뽑기 대기열 표시에 넣지 않는다)
+// 입력 파일을 쓰는 동안 상태 확인이 '대기 중인데 대기열에 없음'으로 보고 중단시키지 않게, 쓰기 전에 pending을 올린다.
+export async function enqueueToolNative(recs, specs, own = true) {
   C.pending(1);
-  try { await C.Gen.genEnqueue({ apiKey: C.apiKey(), jobs }); } finally { C.pending(-1); }
+  try {
+    const jobs = [];
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i], sp = specs[i];
+      const parts = [];
+      for (const [name, blob] of Object.entries(sp.files || {})) {
+        const path = `gen/in/${r.id}_${name}.png`;
+        await writeIn(path, blob);
+        parts.push({ name, path, type: 'image/png' });
+      }
+      const job = { key: r.id, url: sp.url || `${IMG_HOST}/ai/generate-image`, body: JSON.stringify(sp.body), parts, tool: true };
+      if (sp.director) {
+        // 먼저 JSON + base64, 거절되면 multipart
+        const imagePart = parts.find((p) => p.name === 'image');
+        const jsonBody = { ...sp.body };
+        delete jsonBody.image;
+        job.body = JSON.stringify(jsonBody);
+        job.parts = [];
+        job.inline = { field: 'image', path: imagePart.path };
+        job.alt = { body: JSON.stringify(sp.body), parts };
+      }
+      jobs.push(job);
+    }
+    if (own) UI.queueKeys = [...UI.queueKeys, ...recs.map((r) => r.id)];
+    await C.Gen.genEnqueue({ apiKey: C.apiKey(), jobs });
+  } finally { C.pending(-1); }
   C.sync();
 }
 
@@ -2125,10 +2184,12 @@ async function settleCost(ts) {
 }
 
 // ---------------------------------------------------------------- 도구 창
-function openTools(g) {
+// host: 다른 모드(업스케일·도구)가 이 도구 창을 빌려 쓸 때. 결과 번호·저장을 그쪽이 맡고 상황 뽑기 기록에는 넣지 않는다.
+export function openTools(g, host = null) {
   if (!g || !g.imgId) return;
   T.open = true;
   T.g = g;
+  T.host = host;
   T.confirm = false;
   T.mask = null;
   T.o = { prompt: g.params?.prompt || '', strength: undefined, noise: undefined, level: '1.5', emotion: 'happy', defry: 0 };
@@ -2264,3 +2325,71 @@ async function importToHistory(files, input) {
 
 // 브라우저 시험용 (가짜 모드에서만)
 globalThis.__naiTools = { buildToolJobs, T, G: () => G, openTools, SC, addRef, refParts };
+
+
+// ================================================================ 태그 사전 창 연결 (tagdict.js)
+const DICT = {
+  h: (...a) => C.h(...a), toast: (...a) => C.toast(...a), confirmBtn: (...a) => C.confirmBtn(...a),
+  // 넣을 곳: 베이스 프롬프트, 캐릭터 칸들
+  targets: () => [{ id: 'base', label: '베이스', text: SC.prompt || '' },
+    ...SC.chars.map((c, i) => ({ id: i, label: `캐릭터 ${i + 1}`, text: c.prompt || '', off: c.enabled === false }))],
+  getTarget: () => (SC.dictTarget === 'base' || SC.chars[SC.dictTarget] ? SC.dictTarget : 'base'),
+  setTarget: (v) => { SC.dictTarget = v; save(); },
+  read: (id) => (id === 'base' ? SC.prompt || '' : SC.chars[id]?.prompt ?? ''),
+  write: (id, v) => { if (id === 'base') SC.prompt = v; else if (SC.chars[id]) SC.chars[id].prompt = v; save(); },
+  closed: () => renderSheet(true),
+};
+
+// ================================================================ 상황 뽑기 · 태그 사전 모드 합치기 (v3.17.0, 한 번만)
+// 예전 '상황 뽑기 · 태그 사전' 모드(kv tscene·tnotes·trefs, 저장소 tgens)를 상황 뽑기 하나로 합친다.
+// 프롬프트·캐릭터 칸·설정은 태그 사전 모드 것을 쓰고, 기록·노트·레퍼런스는 둘 다 남긴다.
+// 그림 키(t…, tthumb-…)는 그대로 둔다. 레퍼런스 그림은 이 화면이 읽는 이름(ref_…)으로 복사한다.
+// 중간에 끊겨도 다시 하면 이어서 합친다(겹치면 건너뜀). 다 끝나면 예전 기록을 지운다.
+export async function mergeTagScene() {
+  const names = await store.storeNames();
+  const ts = await store.kvGet('tscene');
+  const tn = await store.kvGet('tnotes');
+  const tr = await store.kvGet('trefs');
+  const tg = names.includes('tgens') ? await store.tgenList() : [];
+  if (!ts && !tn && !tr && !tg.length) return false;
+  // 기록: tgens → gens (이미 있으면 건너뜀)
+  if (tg.length) {
+    const have = new Set((await store.genList()).map((g) => g.id));
+    const put = tg.filter((g) => g && !have.has(g.id)).map((g) => [g.id, g]);
+    if (put.length) await store.storePutMany('gens', put);
+  }
+  // 노트: 둘 다 (같은 번호면 나중에 고친 것)
+  if (Array.isArray(tn) && tn.length) {
+    const mine = await store.kvGet('notes');
+    const out = Array.isArray(mine) ? [...mine] : [];
+    for (const x of tn) {
+      if (!x?.id) continue;
+      const i = out.findIndex((y) => y?.id === x.id);
+      if (i < 0) out.push(x); else if ((x.updated || 0) > (out[i].updated || 0)) out[i] = x;
+    }
+    await store.kvSet('notes', out);
+  }
+  // 레퍼런스: 모음 합치기 + 그림을 ref_… 이름으로 복사
+  const refIds = new Set([...(Array.isArray(tr) ? tr.map((x) => x?.id) : []), ...((ts && Array.isArray(ts.refs)) ? ts.refs.map((r) => r?.id) : [])].filter(Boolean));
+  for (const id of refIds) {
+    const own = await store.imageGet(`ref_${id}`).catch(() => null);
+    if (own) continue;
+    const b = await store.imageGet(`tref_${id}`).catch(() => null);
+    if (b) await store.imagePut(`ref_${id}`, b);
+  }
+  if (Array.isArray(tr) && tr.length) {
+    const pool = await store.kvGet('refs');
+    const out = Array.isArray(pool) ? [...pool] : [];
+    for (const x of tr) if (x?.id && !out.some((y) => y?.id === x.id)) out.push(x);
+    out.sort((a, b) => (b.at || 0) - (a.at || 0));
+    await store.kvSet('refs', out);
+  }
+  // 지금 쓰는 프롬프트·설정: 태그 사전 모드 것
+  if (ts && typeof ts === 'object') await store.kvSet('scene', ts);
+  // 예전 기록 지우기 (위에서 다 옮긴 뒤)
+  if (names.includes('tgens')) await store.storeClear('tgens');
+  for (const id of refIds) await store.imageDelete(`tref_${id}`).catch(() => {});
+  for (const k of ['tscene', 'tnotes', 'trefs']) await store.kvDelete(k);
+  if (C.native && !tg.some((g) => g.status === 'wait' || g.status === 'run')) C.Filesystem.rmdir({ path: 'gen/tref', directory: 'DATA', recursive: true }).catch(() => {});
+  return true;
+}

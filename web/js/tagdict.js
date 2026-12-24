@@ -1,4 +1,4 @@
-// 태그 사전 창 ('상황 뽑기 · 태그 사전' 모드의 📖 버튼).
+// 태그 사전 창 (상황 뽑기의 📖 버튼).
 // 단부루 일반 태그 1만 9천 개(web/data/tagdict.json, scripts/make-tagdict.py로 만든다)를 큰 탭(대분류) → 작은 묶음(소분류) → 한 줄씩 보여 준다.
 // 줄마다 체크칸 + 한글 뜻 + 태그. 체크하면 고른 곳(베이스나 캐릭터 칸) 프롬프트 끝에 붙고, 끄면 빠진다.
 // 체크 상태는 따로 저장하지 않고 늘 프롬프트 글에서 읽는다(손으로 고쳐도 맞게 보인다).
@@ -6,7 +6,7 @@
 // 키는 원래 태그(고친 기본 태그) 또는 u…(직접 더한 태그). 기본 데이터를 새 CSV로 다시 만들어도 고친 내용이 남는다.
 import * as store from './store.js';
 
-let B = null;  // 모드 쪽 연결 (tscene.js의 DICT)
+let B = null;  // 모드 쪽 연결 (scene.js의 DICT)
 const h = (...a) => B.h(...a);
 const S = { open: false, big: null, q: '', openSubs: new Set(), edit: null, limit: 200 };
 

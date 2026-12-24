@@ -7,7 +7,7 @@ import { parse, artists, build, artistLine, shuffleWeights, topArtists, fmt, reo
 import { MODELS, SAMPLERS, SIZES, RETRY_STATUSES, RETRY_DELAYS, AUTH_STATUSES, generateImage, fetchSubscription, randomSeed, buildPayload, isFreeForOpus, IMAGES_PER_PERCENT } from './nai.js';
 import * as store from './store.js';
 import { initScene, loadScene, viewScene, renderSheet as renderSceneSheet, takeResult, syncStatus, sceneBack, isSceneKey, renderGoBar, sceneImages } from './scene.js';
-import * as TS from './tscene.js';  // 상황 뽑기 · 태그 사전 (scene.js를 복사해 만든 모드)
+import { initUp, loadUp, viewUp, upBack, isUpKey, upTake, upSync } from './up.js';
 import { initClean, viewClean, cleanBack } from './clean.js';
 import { initCg, loadCg, viewCg, cgBack, cgKey } from './cg.js';
 import { initCover, coverMode, coverPad, setCover, looksCover, screenSize, isCover, onCover } from './cover.js';
@@ -103,7 +103,7 @@ async function load() {
   S.meta = meta && typeof meta === 'object' ? meta : {};
   S.folders = Array.isArray(folders) ? folders : [];
   S.cups = Array.isArray(cups) ? cups : [];
-  S.app = ['scene', 'tscene', 'atlas', 'clean', 'cg'].includes(app) ? app : 'shuffle';
+  S.app = app === 'tscene' ? 'scene' : ['scene', 'up', 'atlas', 'clean', 'cg'].includes(app) ? app : 'shuffle';  // tscene: 상황 뽑기와 합친 예전 태그 사전 모드
   document.documentElement.dataset.app = S.app;
   S.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   S.locks = locks || {};
@@ -201,7 +201,7 @@ async function syncNative() {
     let fatal = '';
     for (const r of results) {
       if (isSceneKey(r.key)) { if (await takeResult(r)) acks.push(r.key); continue; }
-      if (TS.isSceneKey(r.key)) { if (await TS.takeResult(r)) acks.push(r.key); continue; }
+      if (isUpKey(r.key)) { if (await upTake(r)) acks.push(r.key); continue; }
       if (isAtlasKey(r.key)) { if (await atlasTake(r)) acks.push(r.key); if (r.fatal) fatal = r.error || ''; continue; }
       acks.push(r.key);
       const k = parseKey(r.key);
@@ -245,7 +245,7 @@ async function syncNative() {
     for (const run of touched) await store.runPut(run).catch(() => {});
     if (acks.length) await Gen.genAck({ keys: acks }).catch(() => {});
     syncStatus({ current: st.current, queueKeys: Array.isArray(st.queueKeys) ? st.queueKeys : [], busy, pending });
-    TS.syncStatus({ current: st.current, queueKeys: Array.isArray(st.queueKeys) ? st.queueKeys : [], busy, pending });
+    upSync({ current: st.current, queueKeys: Array.isArray(st.queueKeys) ? st.queueKeys : [], busy, pending });
     atlasSync({ current: st.current, queueKeys: Array.isArray(st.queueKeys) ? st.queueKeys : [], busy, pending });
     Q.busy = busy;
     Q.done = Number(st.done) || 0;
@@ -1545,7 +1545,6 @@ async function refreshSub(quiet = true) {
     renderUsage();
     renderStatus();
     renderGoBar();
-    TS.renderGoBar();
   }
 }
 
@@ -2081,8 +2080,8 @@ function tasteGroups(names, fallback) {
 // ---------------------------------------------------------------- ≡ 메뉴
 const APPS = [
   { id: 'shuffle', title: '작가 셔플', desc: '그림체 탐색 · 뽑기 · 결과 · 기록 · 즐겨찾기 · 그림체', icon: '🎨' },
-  { id: 'scene', title: '상황 뽑기', desc: 'NAI 화면처럼 생성 · 여러 장 예약 · 상황 노트', icon: '🎬' },
-  { id: 'tscene', title: '상황 뽑기 · 태그 사전', desc: '상황 뽑기와 같은 화면 · 태그를 체크해서 바로 넣기 · 따로 저장', icon: '📖' },
+  { id: 'scene', title: '상황 뽑기', desc: 'NAI 화면처럼 생성 · 여러 장 예약 · 상황 노트 · 태그 사전', icon: '🎬' },
+  { id: 'up', title: '업스케일·도구', desc: '상황 뽑기·갤러리 그림에 업스케일 같은 도구 · 누르고 있으면 이전과 비교', icon: '◐' },
   { id: 'atlas', title: '작가 도감', desc: '작가 1만 7천 명을 크게 보고 분류 · 노트를 골라 바로 뽑기', icon: '★' },
   { id: 'cg', title: 'CG 묶음', desc: '이어지는 일러스트를 순서대로 · 한 장씩 크게 · 순서대로 저장', icon: '🖼' },
   { id: 'clean', title: 'EXIF 제거', desc: '메타데이터 지우고 랜덤 이름으로 새로 저장 · JPG/PNG/WEBP', icon: '🧹' },
@@ -2201,7 +2200,7 @@ function renderView() {
   const main = document.getElementById('main');
   const y = window.scrollY;
   main.innerHTML = '';
-  const fn = S.app === 'scene' ? viewScene : S.app === 'tscene' ? TS.viewScene : S.app === 'clean' ? viewClean : S.app === 'atlas' ? viewAtlas : S.app === 'cg' ? viewCg : { make: viewMake, result: viewResult, history: viewHistory, fav: viewFavs, styles: viewStyles, settings: viewSettings }[S.view];
+  const fn = S.app === 'scene' ? viewScene : S.app === 'up' ? viewUp : S.app === 'clean' ? viewClean : S.app === 'atlas' ? viewAtlas : S.app === 'cg' ? viewCg : { make: viewMake, result: viewResult, history: viewHistory, fav: viewFavs, styles: viewStyles, settings: viewSettings }[S.view];
   main.append(fn());
   window.scrollTo(0, S.app === 'cg' || (S.app === 'shuffle' && (S.view === 'result' || S.view === 'fav' || S.view === 'styles')) ? y : 0);
   if (S.view === 'result' && S.detail) centerActiveTab();
@@ -2229,14 +2228,12 @@ function renderAll() {
   renderView();
   renderStatus();
   renderSceneSheet();
-  TS.renderSheet();
 }
 
 onBackButton(() => {
   if (transferBack()) return;
   if (CM.open) { closeCopyMenu(); return; }
   if (S.app === 'scene' && sceneBack()) return;
-  if (S.app === 'tscene' && TS.sceneBack()) return;
   if (S.app === 'atlas' && atlasBack()) return;
   if (S.app === 'clean' && cleanBack()) return;
   if (S.app === 'cg' && cgBack()) return;
@@ -2245,7 +2242,7 @@ onBackButton(() => {
   if (S.view === 'fav' && S.favTab === 'cup' && activeCup() && !S.cupOut) { S.cupOut = true; renderView(); return; }
   if (SH.open) { closeSheet(); return; }
   if (sceneBack()) return;
-  if (TS.sceneBack()) return;
+  if (S.app === 'up' && upBack()) return;
   if (S.app !== 'shuffle') { switchApp('shuffle'); return; }
   if (S.view === 'result' && S.detail) { backToGallery(); return; }
   if (S.view !== 'make') { S.view = 'make'; renderAll(); return; }
@@ -2281,7 +2278,7 @@ document.addEventListener('keydown', (e) => {
     },
   };
   initScene(sceneCtx);
-  TS.initScene({ ...sceneCtx });
+  initUp(sceneCtx);
   initClean({ h, toast, confirmBtn, stamp, renderView: () => renderView(), sceneImages: () => sceneImages(), saveAs: (n, b, folder, quiet) => saveBlobAs(n, b, folder, quiet) });
   initAtlas({
     h, toast, confirmBtn, native, Gen, Filesystem, http, fromBase64, stamp, when, askNotifications, openExternal,
@@ -2296,8 +2293,8 @@ document.addEventListener('keydown', (e) => {
   try {
     await load();
     await loadScene();
-    // 태그 사전 모드가 못 읽혀도 다른 모드는 켜지게 따로 잡는다
-    try { await TS.loadScene(); } catch (e) { toast(`태그 사전 모드를 읽지 못했어요: ${e?.message || e}`, 'bad'); }
+    // 업스케일·도구가 못 읽혀도 다른 모드는 켜지게 따로 잡는다
+    try { await loadUp(); } catch (e) { toast(`업스케일·도구 기록을 읽지 못했어요: ${e?.message || e}`, 'bad'); }
     await loadCg();
     await loadAtlas();
   } catch (e) {

@@ -1,15 +1,15 @@
 // 폰 안에 저장: 설정·즐겨찾기(kv), 뽑기 기록(runs), 그림 PNG(images), 상황 뽑기 기록(gens). 모두 IndexedDB.
-// v2(상황 뽑기)에서 gens, v3(작가 도감)에서 marks(작가마다 분류)·dgens(도감에서 뽑은 그림), v4(상황 뽑기 · 태그 사전)에서 tgens가 새로 생겼다. 예전 저장소는 그대로 둔다.
+// v2(상황 뽑기)에서 gens, v3(작가 도감)에서 marks(작가마다 분류)·dgens(도감에서 뽑은 그림), v4(상황 뽑기 · 태그 사전, v3.17에서 상황 뽑기로 합침)에서 tgens, v5(업스케일·도구)에서 ugens가 새로 생겼다. 예전 저장소는 그대로 둔다.
 const DB_NAME = 'nai-artist-shuffle';
 
 let dbp = null;
 function db() {
   if (!dbp) {
     dbp = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 4);
+      const req = indexedDB.open(DB_NAME, 5);
       req.onupgradeneeded = () => {
         const d = req.result;
-        for (const s of ['kv', 'runs', 'images', 'gens', 'marks', 'dgens', 'tgens']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
+        for (const s of ['kv', 'runs', 'images', 'gens', 'marks', 'dgens', 'tgens', 'ugens']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -34,6 +34,7 @@ async function tx(store, mode, fn) {
 
 export const kvGet = (key) => tx('kv', 'readonly', (s) => s.get(key));
 export const kvSet = (key, value) => tx('kv', 'readwrite', (s) => s.put(value, key));
+export const kvDelete = (key) => tx('kv', 'readwrite', (s) => s.delete(key));
 
 export const runPut = (run) => tx('runs', 'readwrite', (s) => s.put(run, run.id));
 export const runDelete = (id) => tx('runs', 'readwrite', (s) => s.delete(id));
@@ -59,6 +60,14 @@ export const tgenDelete = (id) => tx('tgens', 'readwrite', (s) => s.delete(id));
 export async function tgenList() {
   const all = await tx('tgens', 'readonly', (s) => s.getAll());
   return (all || []).sort((a, b) => b.created - a.created || (b.no || 0) - (a.no || 0));
+}
+
+// 업스케일·도구 모드: 고른 원본과 거기서 만든 결과 (상황 뽑기 기록과 따로)
+export const ugenPut = (g) => tx('ugens', 'readwrite', (s) => s.put(g, g.id));
+export const ugenDelete = (id) => tx('ugens', 'readwrite', (s) => s.delete(id));
+export async function ugenList() {
+  const all = await tx('ugens', 'readonly', (s) => s.getAll());
+  return (all || []).sort((a, b) => (a.created || 0) - (b.created || 0) || (a.no || 0) - (b.no || 0));
 }
 
 // 작가 도감: 작가 한 명의 분류를 한 줄씩 따로 저장한다 (1만 명이 넘어도 누를 때마다 한 줄만 쓴다)

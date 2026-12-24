@@ -110,7 +110,7 @@ export async function applyBackup({ data, starts, file }, { step = () => {}, kee
     for (const [k, raw] of list) {
       let v = await dress(raw, async (n) => { const b = await blobAt(n); bytes += b?.size || 0; return b; });
       if (name === 'kv' && k === 'settings' && v && !v.apiKey && keepKey) v = { ...v, apiKey: keepKey };
-      if ((name === 'gens' || name === 'dgens' || name === 'tgens') && v && BUSY.has(v.status)) v = { ...v, status: 'stop', error: '백업에서 되살린 그림이에요. 다시 뽑아 주세요' };
+      if ((name === 'gens' || name === 'dgens' || name === 'tgens' || name === 'ugens') && v && BUSY.has(v.status)) v = { ...v, status: 'stop', error: '백업에서 되살린 그림이에요. 다시 뽑아 주세요' };
       if (name === 'runs' && v?.combos) for (const c of v.combos) for (const im of c.images || []) if (BUSY.has(im.status)) im.status = 'stop';
       if (v === null && name === 'images') { done++; continue; }
       batch.push([k, v]); done++;
