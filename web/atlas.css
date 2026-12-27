@@ -255,3 +255,15 @@ html.cover[data-app=atlas] .toast { top: calc(52px + var(--sat)); white-space: n
 .at-pickc img { width: 100%; height: 100%; object-fit: cover; display: block; }
 html.cover .at-ov-pic.at-stage { aspect-ratio: auto !important; max-height: none; height: max(200px, calc(var(--vvh, 100dvh) - 64px)); }
 .at-k.go.done { opacity: .75; }
+
+/* 보기: 붙여 넣은 작가 태그 */
+.at-look-in { gap: 8px; padding: 16px; justify-content: flex-end; }
+.at-look-in > b { font-size: 20px; line-height: 28px; }
+.at-look-ta { flex: 1; min-height: 160px; max-height: 50vh; resize: none; background: var(--bg); color: var(--tx); border: 0; box-shadow: inset 0 0 0 1px var(--key2); border-radius: 6px; padding: 12px; font-size: 15px; line-height: 22px; }
+.at-look-ta:focus { outline: none; box-shadow: inset 0 0 0 2px var(--go); }
+.at-look-in .at-row.one { grid-template-columns: 1fr; }
+.at-look-no { position: absolute; right: 8px; top: 8px; background: var(--bg); color: var(--tx); border-radius: 4px; padding: 4px 8px; font: 13px/18px var(--lat); pointer-events: none; }
+.at-look .at-info .at-k { flex: none; }
+.at-look-miss { padding: 0 8px 4px; }
+html.cover .at-look-in { flex: none; min-height: calc(var(--vvh, 100dvh) - 48px); }
+.at-look .at-name b { font-size: 22px; line-height: 28px; }

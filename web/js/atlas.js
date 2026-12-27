@@ -33,7 +33,7 @@ const A = {
   col: 'star', kind: 'q', folder: {}, pad: 'q', common: { ...DEF_COMMON },
   mix: { artists: [], mode: 'mix', count: 4, randW: false, slots: newSlots() },
   shuf: { from: ['star'], lo: 4, hi: 9, wlo: 0.2, whi: 1.6, avg: 0.8, count: 8, folder: '', pane: 'dir', wide: false },
-  seedV: 0, catOpen: false, labTip: false,
+  seedV: 0, catOpen: false, labTip: false, look: { text: '', i: 0 },
 };
 const DEF_SHUF = { ...A.shuf };
 let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 수]
@@ -49,7 +49,7 @@ function save() {
   clearTimeout(saveT);
   saveT = setTimeout(() => {
     const o = {};
-    for (const k of ['view', 'letter', 'cursor', 'scope', 'gal', 'col', 'kind', 'folder', 'pad', 'common', 'mix', 'shuf', 'seedV', 'catOpen', 'labTip']) o[k] = A[k];
+    for (const k of ['view', 'letter', 'cursor', 'scope', 'gal', 'col', 'kind', 'folder', 'pad', 'common', 'mix', 'shuf', 'seedV', 'catOpen', 'labTip', 'look']) o[k] = A[k];
     store.kvSet('atlas', JSON.parse(JSON.stringify(o))).catch(() => {});
   }, 250);
 }
@@ -77,6 +77,7 @@ export async function loadAtlas() {
     A.shuf = { ...DEF_SHUF, ...(a.shuf || {}) };
     A.shuf.only = { ...(A.shuf.only || {}) };
     A.mix = { artists: [], mode: 'mix', count: 4, randW: false, ...(a.mix || {}), slots: { ...newSlots(), ...(a.mix?.slots || {}) } };
+    A.look = { text: '', i: 0, ...(a.look || {}) };
   }
   CATS = Array.isArray(cats) ? cats : [];
   NOTES = Array.isArray(notes) ? notes : [];
@@ -268,13 +269,13 @@ function makeCat(name) {
 }
 
 // ---------------------------------------------------------------- 위쪽 메뉴
-const VIEWS = [['sort', '분류'], ['col', '모음'], ['shuf', '섞기'], ['note', '노트'], ['mix', '조합']];
+const VIEWS = [['sort', '분류'], ['col', '모음'], ['shuf', '섞기'], ['note', '노트'], ['mix', '조합'], ['look', '보기']];
 export function atlasNav() {
   const n = A.mix.artists.length + KINDS.filter(([k]) => slotOn(k)).length;
   return h('nav', { class: 'at-nav', 'aria-label': '작가 도감 화면' }, VIEWS.map(([id, label]) => h('button', { type: 'button', class: A.view === id ? 'on' : '', 'aria-current': A.view === id ? 'page' : null,
     onclick: () => go(id) }, label, id === 'mix' && n ? h('b', {}, n) : null)));
 }
-function go(view) { A.view = view; UI.sel = null; UI.star = null; UI.dir = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
+function go(view) { A.view = view; UI.lookEdit = false; UI.sel = null; UI.star = null; UI.dir = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
 function redraw() { C.renderBar(); C.renderView(); }
 
 export function viewAtlas() {
@@ -283,7 +284,7 @@ export function viewAtlas() {
     return h('div', { class: 'at' }, h('div', { class: 'at-msg' }, artState === 'fail' ? h('b', {}, '작가 목록을 읽지 못했어요') : h('b', {}, '작가 목록을 여는 중이에요'),
       artState === 'fail' ? btn('at-k sys', '다시 열기', () => { artState = 'none'; C.renderView(); }) : null));
   }
-  return { sort: viewSort, col: viewCol, shuf: viewShuf, note: viewNote, mix: viewMix }[A.view]();
+  return ({ sort: viewSort, col: viewCol, shuf: viewShuf, note: viewNote, mix: viewMix, look: viewLook }[A.view] || viewSort)();
 }
 
 // 내 탭: 평소에는 한 줄이라 옆으로 밀어 본다(그림이 크게 남는다). 화살표를 누르면 전부 펼쳐지고, 다시 누르면 접힌다.
@@ -503,6 +504,111 @@ function makePanel(done = null) {
   return h('div', { class: 'at-board' },
     h('div', { class: 'at-info' }, h('span', { class: 'at-name' }, h('b', {}, done ? `${UI.sel?.size || 0}명` : tag)), btn('at-sq', icon('x'), () => { UI.make = false; if (done) C.renderView(); else drawSort(); }, { 'aria-label': '닫기' })),
     list, h('div', { class: 'at-mk' }, input, goB));
+}
+
+// ================================================================ 보기: 붙여 넣은 작가 태그의 예시 그림을 한 장씩 넘겨 본다
+// "0.6::artist:a ::, b, 0.9::artist:c, artist:d::" 같은 글에서 작가를 찾는다. 묶음 가중치는 묶인 작가 모두에게 붙는다.
+// 도감 작가 목록에 없는 태그(pixel art 같은 것)는 따로 모아 보여 준다.
+let LOW = null;
+function findArtist(name) {
+  if (IDX.has(name)) return name;
+  if (!LOW) { LOW = new Map(); for (const r of ART) LOW.set(r[0].toLowerCase(), r[0]); }
+  const n = name.toLowerCase();
+  return LOW.get(n) || LOW.get(n.replace(/_/g, ' ')) || LOW.get(n.replace(/ /g, '_')) || null;
+}
+function parseLook(text) {
+  const seen = new Set(), found = [], miss = [];
+  let cur = null;
+  for (let piece of String(text || '').replace(/\n/g, ',').split(',')) {
+    let w = cur;
+    const m = piece.match(/^\s*(-?\d*\.?\d+)\s*::(.*)$/s);
+    if (m) { w = Number(m[1]); cur = w; piece = m[2]; }
+    const close = piece.includes('::');
+    piece = piece.replace(/::/g, ' ');
+    if (close) cur = null;
+    let name = piece.replace(/[{}[\]]/g, '').replace(/\\([()])/g, '$1').trim().replace(/\s+/g, ' ');
+    name = name.replace(/^draw body like\s+/i, '').replace(/^artist\s*:\s*/i, '').trim();
+    if (!name) continue;
+    const tag = findArtist(name);
+    const key = tag || name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (tag) found.push({ tag, w: w == null ? 1 : w });
+    else miss.push(name);
+  }
+  return { found, miss };
+}
+function lookItems() {
+  const { found, miss } = parseLook(A.look.text);
+  const items = [];
+  found.forEach((a, ai) => {
+    const gs = galsOf(a.tag);
+    if (!gs.length) items.push({ ...a, ai, gal: null, k: 0, n: 0 });
+    gs.forEach((g, k) => items.push({ ...a, ai, gal: g, k, n: gs.length }));
+  });
+  return { items, found, miss };
+}
+let lookEl = null;
+function viewLook() {
+  lookEl = h('div', { class: 'at at-look' });
+  drawLook();
+  return lookEl;
+}
+function lookPanel() {
+  const ta = h('textarea', { class: 'at-look-ta lat', placeholder: '0.6::artist:이름 ::, 0.8::artist:이름 ::, …', spellcheck: 'false', autocapitalize: 'off', 'aria-label': '작가 태그' });
+  ta.value = A.look.text;
+  const goB = btn('at-k go', '그림 보기', () => {
+    const t = ta.value.trim();
+    if (!parseLook(t).found.length) { C.toast('도감에 있는 작가를 찾지 못했어요'); return; }
+    A.look = { text: t, i: 0 }; UI.lookEdit = false; ZOOM.look = null; save(); drawLook();
+  });
+  return h('div', { class: 'at-board grow at-look-in' },
+    h('b', {}, '작가 태그를 붙여 넣으세요'),
+    h('span', { class: 'at-s' }, '쉼표로 나눈 태그에서 도감에 있는 작가만 찾아 예시 그림을 차례로 보여 줘요.'),
+    ta,
+    h('div', { class: `at-row ${A.look.text ? 'two' : 'one'}` }, A.look.text ? btn('at-k sys', '취소', () => { UI.lookEdit = false; drawLook(); }) : null, goB));
+}
+function drawLook() {
+  if (!lookEl) return;
+  lookEl.innerHTML = '';
+  if (UI.lookEdit || !A.look.text) { lookEl.append(lookPanel()); return; }
+  const { items, found, miss } = lookItems();
+  if (!items.length) { lookEl.append(lookPanel()); return; }
+  const i = Math.min(Math.max(0, A.look.i || 0), items.length - 1);
+  A.look.i = i;
+  const it = items[i];
+  const step = (d) => {
+    const j = A.look.i + d;
+    if (j < 0 || j >= items.length) { C.toast(d > 0 ? '마지막 그림이에요' : '첫 그림이에요'); return; }
+    A.look.i = j; save(); drawLook();
+  };
+  // 그림
+  const img = h('img', { class: 'at-big', alt: `${it.tag} 예시 그림`, referrerpolicy: 'no-referrer', draggable: 'false' });
+  const box = h('div', { class: 'at-stage' }, img);
+  if (!it.gal) box.append(h('div', { class: 'at-err' }, h('b', {}, '이 작가는 예시 그림이 없어요')));
+  else {
+    const set = () => { box.classList.remove('bad'); box.querySelector('.at-err')?.remove(); img.src = srcOf(it.tag, it.gal[0]); };
+    img.addEventListener('load', () => box.classList.add('ok'));
+    img.addEventListener('error', () => {
+      if (box.querySelector('.at-err')) return;
+      box.classList.add('bad');
+      box.append(h('div', { class: 'at-err' }, h('b', {}, navigator.onLine === false ? '인터넷이 끊겨 있어요' : '그림을 불러오지 못했어요'), btn('at-k sys', '다시 불러오기', set)));
+    });
+    set();
+    box.append(h('span', { class: 'at-gal' }, Array.from({ length: it.n }, (_, k) => h('i', { class: k === it.k ? 'on' : '' })), it.gal[2]));
+  }
+  box.append(h('span', { class: 'at-look-no' }, `${num(i + 1)} / ${num(items.length)}`));
+  touchPic(box, img, { key: 'look', next: () => step(1), prev: () => step(-1), tap: () => {} });
+  // 작가 이름판
+  const m = MARK.get(it.tag);
+  const wTxt = Number.isInteger(it.w) ? it.w.toFixed(1) : String(it.w);
+  const board = h('div', { class: 'at-board' },
+    h('div', { class: 'at-info' },
+      btn('at-name', [h('b', {}, it.tag), h('span', { class: 'at-s' }, `작가 ${num(it.ai + 1)}/${num(found.length)} · 가중치 ${wTxt}${m?.c ? ` · ${catName(m.c)}` : ''}`)], () => openOver('artist', { tag: it.tag })),
+      btn('at-k sys', '태그 바꾸기', () => { UI.lookEdit = true; drawLook(); })),
+    miss.length ? h('span', { class: 'at-s el at-look-miss' }, `도감에 없음 ${num(miss.length)}개: ${miss.join(', ')}`) : null);
+  lookEl.append(box, board);
+  if (!globalThis.__mock) for (const nx of items.slice(i + 1, i + 6)) if (nx.gal) { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.src = srcOf(nx.tag, nx.gal[0]); }
 }
 
 // ================================================================ 모음
