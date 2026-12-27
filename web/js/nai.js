@@ -90,7 +90,7 @@ export async function fetchSubscription(apiKey) {
   if (globalThis.__mock) return { tier: 'Opus', tierNum: 3, active: true, anlas: 9930, fixed: 9898, purchased: 32, usage: { percent: 80, negative: false }, at: Date.now() };
   let res;
   try {
-    res = await http({ url: NAI_SUB_URL, method: 'GET', headers: naiHeaders(apiKey), responseType: 'json', timeout: 10000 });
+    res = await http({ url: NAI_SUB_URL, method: 'GET', headers: { ...naiHeaders(apiKey), 'Cache-Control': 'no-cache', Pragma: 'no-cache' }, responseType: 'json', timeout: 10000 });
   } catch {
     throw new Error('NovelAI에 연결하지 못했습니다. 네트워크 상태를 확인해 주세요.');
   }

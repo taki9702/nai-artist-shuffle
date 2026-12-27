@@ -256,8 +256,9 @@ async function syncNative() {
       if (fatal) toast(fatal, 'bad');
       else toast('다 뽑았어요', 'ok');
     } else if (fatal) toast(fatal, 'bad');
-    if (wasBusy && !busy) refreshSub();
-    else if (busy && Date.now() - (S.sub?.at || 0) > 120000) refreshSub();
+    if (acks.length) subSoon();
+    if (wasBusy && !busy) { refreshSub(); subLater(); }
+    else if (busy && Date.now() - (S.sub?.at || 0) > 60000) refreshSub();
     wasBusy = busy;
     synced = true;
     renderStatus();
@@ -1529,9 +1530,21 @@ function subText(s) {
 }
 
 // ---------------------------------------------------------------- Opus 무료 생성 한도
-let subBusy = false, subErr = '';
+// NovelAI 쪽 남은 %는 그림이 끝난 직후엔 아직 안 바뀌어 있을 때가 있다. 그래서 그림을 받을 때마다(30초에 한 번까지),
+// 뽑기가 끝나면 바로·30초 뒤·90초 뒤에 다시 읽는다. 읽는 중에 또 부르면 끝난 뒤 한 번 더 읽는다.
+let subBusy = false, subErr = '', subAgain = false, subTimer = 0, subLaters = [];
+function subSoon() {
+  if (subTimer) return;
+  const wait = Math.max(3000, 30000 - (Date.now() - (S.sub?.at || 0)));
+  subTimer = setTimeout(() => { subTimer = 0; refreshSub(); }, wait);
+}
+function subLater() {
+  for (const t of subLaters) clearTimeout(t);
+  subLaters = [30000, 90000].map((ms) => setTimeout(() => refreshSub(), ms));
+}
 async function refreshSub(quiet = true) {
-  if (!S.settings.apiKey || subBusy) return;
+  if (!S.settings.apiKey) return;
+  if (subBusy) { subAgain = true; return; }
   subBusy = true;
   renderUsage();
   try {
@@ -1545,6 +1558,7 @@ async function refreshSub(quiet = true) {
     renderUsage();
     renderStatus();
     renderGoBar();
+    if (subAgain) { subAgain = false; setTimeout(() => refreshSub(), 1500); }
   }
 }
 
