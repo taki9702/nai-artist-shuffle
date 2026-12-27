@@ -729,7 +729,7 @@ export function renderSheet(rebuild = false) {
     h('div', { class: 'row wrap gap6 sc-tools' },
       h('button', { type: 'button', class: 'btn small', onclick: openNotes }, '📒 노트'),
       h('button', { type: 'button', class: 'btn small', onclick: () => openDict(DICT) }, '📖 태그 사전'),
-      h('label', { class: 'btn small file-btn' }, 'PNG에서 불러오기', h('input', { type: 'file', accept: 'image/png', hidden: true, onchange: (e) => importPng(e.target.files?.[0], e.target) })),
+      h('label', { class: 'btn small file-btn' }, 'PNG·WebP에서 불러오기', h('input', { type: 'file', accept: 'image/png,image/webp', hidden: true, onchange: (e) => importPng(e.target.files?.[0], e.target) })),
       C.confirmBtn('프롬프트 비우기', '한 번 더', () => { SC.prompt = ''; SC.negative = ''; SC.chars = []; SC.refs = []; save(); renderSheet(true); }, 'btn small ghost danger')));
   // 입력 중에는 생성 줄을 숨겨 키보드 위 공간을 프롬프트 칸에 준다
   body.addEventListener('focusin', (e) => {
@@ -1361,11 +1361,21 @@ export function renderGoBar() {
   updateFill();  // 생성 줄 높이가 바뀌면(대기 줄이 생기면) 큰 칸 높이도 다시 맞춘다
 }
 
-// ---------------------------------------------------------------- PNG 메타데이터 불러오기 (novelai.net에 그림을 끌어다 놓을 때와 같다)
-async function readPngText(file) {
+// ---------------------------------------------------------------- 그림 속 NovelAI 생성 정보 불러오기 (novelai.net에 그림을 끌어다 놓을 때와 같다)
+// PNG: tEXt/iTXt 글 조각. WebP: EXIF의 UserComment(또는 XMP). 둘 다 없으면 알파 채널에 숨긴 정보(stealth_pngcomp/pnginfo)를 읽는다.
+// 반환: { Comment: '생성 설정 JSON', … } (PNG 글 조각과 같은 모양)
+async function readImageText(file) {
   const buf = new Uint8Array(await file.arrayBuffer());
-  const dv = new DataView(buf.buffer);
-  if (dv.getUint32(0) !== 0x89504e47) throw new Error('PNG 파일이 아니에요.');
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const tag = (o) => String.fromCharCode(...buf.subarray(o, o + 4));
+  let out = {};
+  if (buf.length > 8 && dv.getUint32(0) === 0x89504e47) out = pngText(buf, dv);
+  else if (buf.length > 12 && tag(0) === 'RIFF' && tag(8) === 'WEBP') out = webpText(buf, dv);
+  else throw new Error('PNG나 WebP 그림이 아니에요.');
+  if (!out.Comment) { const st = await stealthText(file).catch(() => null); if (st) out = { ...out, ...st }; }
+  return out;
+}
+function pngText(buf, dv) {
   const out = {};
   const dec = new TextDecoder();
   for (let p = 8; p + 8 <= buf.length;) {
@@ -1386,6 +1396,105 @@ async function readPngText(file) {
   }
   return out;
 }
+// 글 하나를 생성 정보로 해석: {Comment: …}가 든 JSON(PNG 글 조각 모음) 또는 설정 JSON 그 자체
+function metaFromString(t) {
+  const s = String(t || '').replace(/\u0000+$/g, '').trim();
+  const i = s.indexOf('{');
+  if (i < 0) return null;
+  try {
+    const o = JSON.parse(s.slice(i));
+    if (o && typeof o.Comment === 'string') return o;
+    if (o && typeof o.Comment === 'object' && o.Comment) return { ...o, Comment: JSON.stringify(o.Comment) };
+    if (o && (o.prompt != null || o.v4_prompt)) return { Comment: JSON.stringify(o) };
+  } catch { /* JSON이 아님 */ }
+  return null;
+}
+function webpText(buf, dv) {
+  const dec = new TextDecoder();
+  let found = null;
+  for (let p = 12; p + 8 <= buf.length && !found;) {
+    const type = String.fromCharCode(...buf.subarray(p, p + 4));
+    const len = dv.getUint32(p + 4, true);
+    const data = buf.subarray(p + 8, p + 8 + len);
+    if (type === 'EXIF') found = exifText(data);
+    else if (type === 'XMP ') {
+      const x = dec.decode(data);
+      const m = x.match(/<exif:UserComment>[\s\S]*?<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/);
+      const raw = m ? m[1].replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&apos;/g, "'").replace(/&amp;/g, '&') : x;
+      found = metaFromString(raw);
+    }
+    p += 8 + len + (len & 1);
+  }
+  return found || {};
+}
+// EXIF(TIFF) 안의 UserComment(0x9286) → 이미지 설명(0x010E) 순서로 찾는다
+function exifText(d) {
+  let b = d;
+  if (b[0] === 0x45 && b[1] === 0x78 && b[2] === 0x69 && b[3] === 0x66) b = b.subarray(6);  // "Exif\0\0"
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const le = b[0] === 0x49;
+  const u16 = (o) => dv.getUint16(o, le), u32 = (o) => dv.getUint32(o, le);
+  const SIZE = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
+  const read = (ifd, depth = 0) => {
+    const hit = {};
+    if (ifd <= 0 || ifd + 2 > b.length || depth > 3) return hit;
+    const n = u16(ifd);
+    for (let i = 0; i < n; i++) {
+      const e = ifd + 2 + i * 12;
+      if (e + 12 > b.length) break;
+      const t = u16(e), type = u16(e + 2), cnt = u32(e + 4);
+      const size = (SIZE[type] || 1) * cnt;
+      const off = size <= 4 ? e + 8 : u32(e + 8);
+      if (t === 0x8769) Object.assign(hit, read(u32(e + 8), depth + 1));
+      else if ((t === 0x9286 || t === 0x010e || t === 0x9c9c) && off + size <= b.length) hit[t] = b.subarray(off, off + size);
+    }
+    return hit;
+  };
+  const hit = read(u32(4));
+  const tries = [];
+  const uc = hit[0x9286];
+  if (uc) {
+    const head = String.fromCharCode(...uc.subarray(0, 8)).replace(/\0/g, '');
+    const body = uc.subarray(8);
+    if (head === 'UNICODE') tries.push(new TextDecoder(le ? 'utf-16le' : 'utf-16be').decode(body), new TextDecoder(le ? 'utf-16be' : 'utf-16le').decode(body));
+    tries.push(new TextDecoder().decode(body), new TextDecoder().decode(uc));
+  }
+  if (hit[0x010e]) tries.push(new TextDecoder().decode(hit[0x010e]));
+  if (hit[0x9c9c]) tries.push(new TextDecoder('utf-16le').decode(hit[0x9c9c]));
+  for (const t of tries) { const m = metaFromString(t); if (m) return m; }
+  return null;
+}
+// 알파 채널 맨 아래 비트에 숨긴 정보 (NovelAI stealth pnginfo). 세로줄부터 읽는다.
+async function stealthText(file) {
+  const bmp = await createImageBitmap(file, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  const w = bmp.width, hh = bmp.height;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = hh;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(bmp, 0, 0);
+  bmp.close?.();
+  const px = x.getImageData(0, 0, w, hh).data;
+  let pos = 0;
+  const total = w * hh;
+  const bits = (n) => {
+    let v = 0;
+    for (let k = 0; k < n; k++) {
+      if (pos >= total) throw new Error('끝');
+      const col = Math.floor(pos / hh), row = pos % hh;
+      v = v * 2 + (px[(row * w + col) * 4 + 3] & 1);
+      pos++;
+    }
+    return v;
+  };
+  const bytes = (n) => { const o = new Uint8Array(n); for (let i = 0; i < n; i++) o[i] = bits(8); return o; };
+  const magic = new TextDecoder().decode(bytes(15));
+  if (magic !== 'stealth_pngcomp' && magic !== 'stealth_pnginfo') return null;
+  const len = bits(32) / 8;
+  if (!len || len > total / 8) return null;
+  let data = bytes(len);
+  if (magic === 'stealth_pngcomp') data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return metaFromString(new TextDecoder().decode(data));
+}
 const QSUFFIX = [', very aesthetic, masterpiece, no text', ', very aesthetic, amazing quality, no text'];
 // 그림에 적힌 프롬프트에서 자동으로 붙은 것(따옴표 글자·품질 태그·투명 배경)을 떼어 낸다
 function splitPrompt(m) {
@@ -1401,8 +1510,8 @@ function splitPrompt(m) {
 async function importPng(file, input) {
   if (!file) return;
   try {
-    const t = await readPngText(file);
-    if (!t.Comment) throw new Error('NovelAI 생성 정보가 없는 그림이에요.');
+    const t = await readImageText(file);
+    if (!t.Comment) throw new Error('NovelAI 생성 정보가 없는 그림이에요. (다른 앱에서 저장하며 정보가 지워졌을 수 있어요)');
     const m = JSON.parse(t.Comment);
     const { prompt, quality, transparent } = splitPrompt(m);
     const ucBase = m.v4_negative_prompt?.caption?.base_caption ?? m.uc ?? '';
@@ -1729,7 +1838,7 @@ export function sceneRecords() { return doneList(); }
 // 갤러리 그림의 NAI 생성 정보 → 설정·시드 (없으면 지금 설정에 빈 프롬프트)
 export async function galleryMeta(file) {
   let params = { ...snapshot(), prompt: '', refs: [], transparent: false }, seed = 0;
-  try { const t = await readPngText(file); if (t.Comment) { const m = JSON.parse(t.Comment); params = metaParams(m); seed = Number(m.seed) || 0; } } catch { /* PNG가 아니거나 정보 없음 */ }
+  try { const t = await readImageText(file); if (t.Comment) { const m = JSON.parse(t.Comment); params = metaParams(m); seed = Number(m.seed) || 0; } } catch { /* PNG가 아니거나 정보 없음 */ }
   return { params, seed };
 }
 export const toolBusy = () => T.open || T.maskOpen;
@@ -2305,7 +2414,7 @@ async function importToHistory(files, input) {
     const f = list[i];
     let params = { ...snapshot(), prompt: '', refs: [], transparent: false }, seed = 0;
     try {
-      const t = await readPngText(f);
+      const t = await readImageText(f);
       if (t.Comment) { const m = JSON.parse(t.Comment); params = metaParams(m); seed = Number(m.seed) || 0; withMeta++; }
     } catch { /* PNG가 아니거나 정보 없음 */ }
     const [w, hh] = await imageSize(f).catch(() => [832, 1216]);

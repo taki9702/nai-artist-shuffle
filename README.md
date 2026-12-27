@@ -33,6 +33,7 @@ https://github.com/taki9702/nai-artist-shuffle/releases/latest/download/NAI-Supp
 태그 자동완성 사전(`web/data/tags.json`)은 단부루 태그 CSV에서 `python3 scripts/make-tags.py <CSV 폴더> web/data/tags.json`으로 만든다.
 
 상황 뽑기에는 태그 사전 창(📖, `web/js/tagdict.js`)이 붙어 있다. 데이터(`web/data/tagdict.json`)는 `python3 -I scripts/make-tagdict.py <검색통합_전체.csv> web/data/tagdict.json`으로 만든다(일반 태그, 큰 탭 = 대분류, 안쪽 묶음 = 소분류). 체크 상태는 프롬프트 글에서 읽고, 직접 더하거나 고친 태그는 kv `tdict`에 둔다. v3.16의 '상황 뽑기 · 태그 사전' 모드는 v3.17에서 상황 뽑기로 합쳤다: 처음 켤 때 `mergeTagScene()`이 tgens·tnotes·trefs를 상황 뽑기 기록·노트·레퍼런스로 옮기고(키 `t…`는 그대로), 프롬프트·설정은 태그 사전 모드 것(kv `tscene`)을 쓴다.
+상황 뽑기의 'PNG·WebP에서 불러오기'는 PNG 글 조각, WebP의 EXIF UserComment·XMP, 그리고 알파 채널에 숨긴 NovelAI 정보(stealth_pngcomp/pnginfo)까지 읽는다(`readImageText`).
 프롬프트 아래 토큰 게이지(`web/js/t5count.js`)는 T5 v1.1 SentencePiece 어휘(`web/data/t5vocab.json`, Google, Apache-2.0)로 베이스 + 켠 캐릭터 프롬프트의 토큰을 센다(가중치 문법은 빼고). 한도는 NAI 문서 기준 V4·V4.5 약 512, V5 Full 약 1471, V5 Curated 약 703.
 업스케일·도구 모드(`web/js/up.js`)는 상황 뽑기 그림이나 갤러리 그림을 원본으로 복사해 두고(저장소 `ugens`, 원본 `us…`, 결과 키 `u…`), 상황 뽑기의 도구 창을 `openTools(g, host)`로 빌려 쓴다. 결과는 이 모드에만 남는다. 비교 화면에서 손가락이 닿아 있는 동안은 '이전'(그 결과를 만든 그림), 떼면 바꾼 그림을 보여 주고, 두 손가락으로 확대한 배율·자리는 그 원본 줄 안에서 이어진다.
 

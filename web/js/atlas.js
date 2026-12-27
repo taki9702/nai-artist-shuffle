@@ -1750,7 +1750,7 @@ function overShot({ id }) {
       btn('at-k', '작가 조합 저장', () => { const x = { id: uid('m'), name: r.artists.slice(0, 2).map((a) => a.name).join(' + ') + (r.artists.length > 2 ? ` 외 ${r.artists.length - 2}` : ''), artists: JSON.parse(JSON.stringify(r.artists)) }; MIXES.unshift(x); saveMixes(); C.toast('작가 조합을 저장했어요. 조합의 + 에서 불러와요', 'ok'); }, { disabled: !r.artists.length })),
     h('dl', { class: 'at-dl' }, r.artists.length ? [h('dt', {}, '작가'), h('dd', { class: 'lat' }, artText(r))] : null, KINDS.filter(([k]) => r.notes[k]?.length).map(([k, label]) => [h('dt', {}, label), h('dd', {}, r.notes[k].map((x) => x.name).join(', '))]), h('dt', {}, '시드'), h('dd', {}, String(g.seed))),
     h('div', { class: 'at-row three' }, btn('at-k', '프롬프트 복사', () => C.copy(g.params.prompt, '프롬프트')), btn('at-k', '캐릭터 복사', () => C.copy(g.params.chars[0]?.prompt || '', '캐릭터 프롬프트'), { disabled: !g.params.chars[0] }), btn('at-k', '네거티브 복사', () => C.copy(g.params.negative, '네거티브'))),
-    h('div', { class: 'at-row two' }, btn('at-k', '시드 복사', () => C.copy(String(g.seed), '시드')), C.confirmBtn('그림 지우기', '한 번 더 누르기', () => { const n = list[i + 1] || list[i - 1]; deleteShot(g); if (n) openOver('shot', { id: n.id, back: UI.over?.back }); else closeOver(); }, 'at-k ghost')));
+    h('div', { class: `at-row ${r.artists.length ? 'three' : 'two'}` }, r.artists.length ? btn('at-k', '작가 복사', () => C.copy(artistLine(r.artists.map((x) => x.name), r.artists.map((x) => x.w)), '작가 조합')) : null, btn('at-k', '시드 복사', () => C.copy(String(g.seed), '시드')), C.confirmBtn('그림 지우기', '한 번 더 누르기', () => { const n = list[i + 1] || list[i - 1]; deleteShot(g); if (n) openOver('shot', { id: n.id, back: UI.over?.back }); else closeOver(); }, 'at-k ghost')));
 }
 
 export function atlasBack() {
