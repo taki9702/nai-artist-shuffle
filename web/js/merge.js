@@ -4,7 +4,7 @@
 import * as store from './store.js';
 import { DEFAULT_FAVS } from './defaults.js';
 
-const KV = ['atlasCats', 'atlasNotes', 'atlasMixes', 'notes', 'favs', 'styleMeta', 'folders', 'cgSets', 'refs', 'tdict'];
+const KV = ['atlasCats', 'atlasNotes', 'atlasMixes', 'notes', 'favs', 'styleMeta', 'folders', 'cgSets', 'refs', 'tdict', 'lookCats', 'lookMarks'];
 const PART = 2 * 1024 * 1024;   // 한 번에 주고받는 크기
 const arr = (x) => (Array.isArray(x) ? x : []);
 const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
@@ -150,6 +150,11 @@ export async function merge(them) {
   const dict = { tags: { ...obj(obj(kv.tdict).tags) } };
   for (const [k, x] of Object.entries(obj(obj(t.tdict).tags))) if (x && (!dict.tags[k] || (x.at || 0) > (dict.tags[k].at || 0))) dict.tags[k] = x;
   out.tdict = dict;
+  // 작가 도감 보기 탭 분류(기존 분류와 따로): 탭은 이름이 같으면 같은 것, 작가마다 나중에 분류한 쪽
+  const lcats = arr(kv.lookCats), lmap = { lack: 'lack', hate: 'hate', ...byName(lcats, arr(t.lookCats)) };
+  const lmarks = { ...obj(kv.lookMarks) };
+  for (const [tag, x] of Object.entries(obj(t.lookMarks))) { const c = lmap[x?.c]; if (c && (!lmarks[tag] || (x.at || 0) > (lmarks[tag].at || 0))) lmarks[tag] = { ...x, c }; }
+  out.lookCats = lcats; out.lookMarks = lmarks;
 
   // CG 묶음: 나중에 고친 쪽의 순서를 따르고, 한쪽에만 있는 그림은 끝에 붙인다
   const sets = arr(kv.cgSets);

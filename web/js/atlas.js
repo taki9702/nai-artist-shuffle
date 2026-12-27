@@ -33,13 +33,14 @@ const A = {
   col: 'star', kind: 'q', folder: {}, pad: 'q', common: { ...DEF_COMMON },
   mix: { artists: [], mode: 'mix', count: 4, randW: false, slots: newSlots() },
   shuf: { from: ['star'], lo: 4, hi: 9, wlo: 0.2, whi: 1.6, avg: 0.8, count: 8, folder: '', pane: 'dir', wide: false },
-  seedV: 0, catOpen: false, labTip: false, look: { text: '', i: 0 },
+  seedV: 0, catOpen: false, labTip: false, look: { text: '', i: 0, pane: 'see', col: 'lack' },
 };
 const DEF_SHUF = { ...A.shuf };
 let ART = [], IDX = new Map(), BYL = {};   // [작가, 그림 종류, 게시물 수]
 let artState = 'none';
 const MARK = new Map();                    // 작가 -> { tag, c: 탭, s: 넘김, f: 즐겨찾기, memo, at }
 let CATS = [], NOTES = [], MIXES = [], D = [];
+let LCATS = [], LMARK = new Map();      // 보기 탭 전용 분류 (기존 분류와 따로): 탭 목록, 작가 -> { c, at }
 const UI = { make: false, makeText: '', undo: [], hist: [], cur: null, sel: null, limit: 60, q: '', open: null, over: null, confirm: 0, last: {}, shot: null, artSel: null, addN: 2, moveTo: false, lastTs: 0, lab: null, star: null, dir: null, dirN: 24, rankDir: null, addRank: null };
 const Q = { keys: [], cur: null, items: [], busy: false };
 const urls = new Map();
@@ -70,14 +71,16 @@ export function initAtlas(ctx) {
 }
 
 export async function loadAtlas() {
-  const [a, cats, notes, mixes, marks, gens] = await Promise.all([store.kvGet('atlas'), store.kvGet('atlasCats'), store.kvGet('atlasNotes'), store.kvGet('atlasMixes'), store.markList(), store.dgenList()]);
+  const [a, cats, notes, mixes, marks, gens, lcats, lmarks] = await Promise.all([store.kvGet('atlas'), store.kvGet('atlasCats'), store.kvGet('atlasNotes'), store.kvGet('atlasMixes'), store.markList(), store.dgenList(), store.kvGet('lookCats'), store.kvGet('lookMarks')]);
+  LCATS = Array.isArray(lcats) ? lcats : [];
+  LMARK = new Map(Object.entries(lmarks && typeof lmarks === 'object' ? lmarks : {}));
   if (a && typeof a === 'object') {
     Object.assign(A, a);
     A.common = { ...DEF_COMMON, ...(a.common || {}) };
     A.shuf = { ...DEF_SHUF, ...(a.shuf || {}) };
     A.shuf.only = { ...(A.shuf.only || {}) };
     A.mix = { artists: [], mode: 'mix', count: 4, randW: false, ...(a.mix || {}), slots: { ...newSlots(), ...(a.mix?.slots || {}) } };
-    A.look = { text: '', i: 0, ...(a.look || {}) };
+    A.look = { text: '', i: 0, pane: 'see', col: 'lack', ...(a.look || {}) };
   }
   CATS = Array.isArray(cats) ? cats : [];
   NOTES = Array.isArray(notes) ? notes : [];
@@ -275,7 +278,7 @@ export function atlasNav() {
   return h('nav', { class: 'at-nav', 'aria-label': '작가 도감 화면' }, VIEWS.map(([id, label]) => h('button', { type: 'button', class: A.view === id ? 'on' : '', 'aria-current': A.view === id ? 'page' : null,
     onclick: () => go(id) }, label, id === 'mix' && n ? h('b', {}, n) : null)));
 }
-function go(view) { A.view = view; UI.lookEdit = false; UI.sel = null; UI.star = null; UI.dir = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
+function go(view) { A.view = view; UI.lookEdit = false; UI.lookMake = false; UI.lookSel = null; UI.lookAdd = false; UI.sel = null; UI.star = null; UI.dir = null; UI.make = false; UI.confirm = 0; UI.limit = 60; UI.q = ''; save(); redraw(); }
 function redraw() { C.renderBar(); C.renderView(); }
 
 export function viewAtlas() {
@@ -548,11 +551,33 @@ function lookItems() {
   });
   return { items, found, miss };
 }
+// 보기 전용 분류: 기존 분류(MARK·CATS)와 따로 저장한다. 보기 모음에서 골라 기존 분류에 추가할 수 있다.
+const LFIXED = [['lack', '열외'], ['hate', '비호']];
+const lookName = (c) => LFIXED.find(([x]) => x === c)?.[1] || LCATS.find((x) => x.id === c)?.name || '';
+const saveLookCats = () => store.kvSet('lookCats', LCATS).catch(fail);
+const saveLookMarks = () => store.kvSet('lookMarks', Object.fromEntries(LMARK)).catch(fail);
+function lookCounts() { const n = {}; for (const m of LMARK.values()) if (m?.c) n[m.c] = (n[m.c] || 0) + 1; return n; }
+function lookTags(c) { return [...LMARK.entries()].filter(([, m]) => m?.c === c).sort((x, y) => (y[1].at || 0) - (x[1].at || 0)).map(([t]) => t); }
+function makeLookCat(name) {
+  const n = String(name || '').trim().slice(0, 24);
+  if (!n) return null;
+  const have = LCATS.find((x) => x.name === n) || (LFIXED.find(([, l]) => l === n) ? { id: LFIXED.find(([, l]) => l === n)[0] } : null);
+  if (have) return have.id;
+  const c = { id: uid('lc'), name: n };
+  LCATS.push(c);
+  saveLookCats();
+  return c.id;
+}
 let lookEl = null;
 function viewLook() {
   lookEl = h('div', { class: 'at at-look' });
   drawLook();
   return lookEl;
+}
+function lookSeg() {
+  const { found } = lookItems(), n = LMARK.size, at = A.look.pane;
+  const seg = (id, label, sub) => btn(`at-sh-t${id === at ? ' on' : ''}`, [label, h('small', {}, sub)], () => { A.look.pane = id; UI.lookSel = null; UI.lookAdd = false; UI.lookMake = false; UI.limit = 60; save(); drawLook(); }, { 'aria-pressed': id === at });
+  return h('div', { class: 'at-sh-seg two' }, seg('see', '넘겨 보기', found.length ? `${num(found.length)}명` : '태그 넣기'), seg('col', '보기 모음', `${num(n)}명 분류`));
 }
 function lookPanel() {
   const ta = h('textarea', { class: 'at-look-ta lat', placeholder: '0.6::artist:이름 ::, 0.8::artist:이름 ::, …', spellcheck: 'false', autocapitalize: 'off', 'aria-label': '작가 태그' });
@@ -560,34 +585,54 @@ function lookPanel() {
   const goB = btn('at-k go', '그림 보기', () => {
     const t = ta.value.trim();
     if (!parseLook(t).found.length) { C.toast('도감에 있는 작가를 찾지 못했어요'); return; }
-    A.look = { text: t, i: 0 }; UI.lookEdit = false; ZOOM.look = null; save(); drawLook();
+    A.look.text = t; A.look.i = 0; UI.lookK = 0; UI.lookEdit = false; ZOOM.look = null; save(); drawLook();
   });
   return h('div', { class: 'at-board grow at-look-in' },
     h('b', {}, '작가 태그를 붙여 넣으세요'),
-    h('span', { class: 'at-s' }, '쉼표로 나눈 태그에서 도감에 있는 작가만 찾아 예시 그림을 차례로 보여 줘요.'),
+    h('span', { class: 'at-s' }, '쉼표로 나눈 태그에서 도감에 있는 작가만 찾아 예시 그림을 보여 줘요.'),
     ta,
     h('div', { class: `at-row ${A.look.text ? 'two' : 'one'}` }, A.look.text ? btn('at-k sys', '취소', () => { UI.lookEdit = false; drawLook(); }) : null, goB));
 }
 function drawLook() {
   if (!lookEl) return;
   lookEl.innerHTML = '';
-  if (UI.lookEdit || !A.look.text) { lookEl.append(lookPanel()); return; }
-  const { items, found, miss } = lookItems();
-  if (!items.length) { lookEl.append(lookPanel()); return; }
-  const i = Math.min(Math.max(0, A.look.i || 0), items.length - 1);
+  if (A.look.pane === 'col') { lookEl.append(lookSeg(), ...lookCol()); return; }
+  if (UI.lookEdit || !A.look.text || !lookItems().found.length) { lookEl.append(lookSeg(), lookPanel()); return; }
+  lookEl.append(lookSeg(), ...lookSee());
+}
+// 넘겨 보기: 누르면 그 작가의 다른 예시 그림, 옆으로 밀면 다음·이전 작가, 분류 버튼을 누르면 보기 탭에 넣고 다음 작가로
+function lookSee() {
+  const { found, miss } = lookItems();
+  const i = Math.min(Math.max(0, A.look.i || 0), found.length - 1);
   A.look.i = i;
-  const it = items[i];
-  const step = (d) => {
-    const j = A.look.i + d;
-    if (j < 0 || j >= items.length) { C.toast(d > 0 ? '마지막 그림이에요' : '첫 그림이에요'); return; }
-    A.look.i = j; save(); drawLook();
+  const a = found[i], gs = galsOf(a.tag);
+  const k = gs.length ? Math.min(UI.lookK || 0, gs.length - 1) : 0;
+  const g = gs[k];
+  const goArt = (j) => {
+    if (j < 0 || j >= found.length) { C.toast(j < 0 ? '첫 작가예요' : '마지막 작가예요'); return false; }
+    A.look.i = j; UI.lookK = 0; UI.lookMake = false; save(); drawLook(); return true;
+  };
+  const pick = (c) => {
+    const before = LMARK.get(a.tag);
+    UI.lookUndo = [...(UI.lookUndo || []).slice(-49), { tag: a.tag, i, before: before ? { ...before } : null, label: lookName(c) }];
+    LMARK.set(a.tag, { c, at: Date.now() });
+    saveLookMarks();
+    UI.lookMake = false;
+    if (!goArt(i + 1)) drawLook();
+  };
+  const undo = () => {
+    const u = UI.lookUndo?.pop();
+    if (!u) return;
+    if (u.before) LMARK.set(u.tag, u.before); else LMARK.delete(u.tag);
+    saveLookMarks();
+    A.look.i = u.i; UI.lookK = 0; UI.lookMake = false; save(); drawLook();
   };
   // 그림
-  const img = h('img', { class: 'at-big', alt: `${it.tag} 예시 그림`, referrerpolicy: 'no-referrer', draggable: 'false' });
+  const img = h('img', { class: 'at-big', alt: `${a.tag} 예시 그림`, referrerpolicy: 'no-referrer', draggable: 'false' });
   const box = h('div', { class: 'at-stage' }, img);
-  if (!it.gal) box.append(h('div', { class: 'at-err' }, h('b', {}, '이 작가는 예시 그림이 없어요')));
+  if (!g) box.append(h('div', { class: 'at-err' }, h('b', {}, '이 작가는 예시 그림이 없어요')));
   else {
-    const set = () => { box.classList.remove('bad'); box.querySelector('.at-err')?.remove(); img.src = srcOf(it.tag, it.gal[0]); };
+    const set = () => { box.classList.remove('bad'); box.querySelector('.at-err')?.remove(); img.src = srcOf(a.tag, g[0]); };
     img.addEventListener('load', () => box.classList.add('ok'));
     img.addEventListener('error', () => {
       if (box.querySelector('.at-err')) return;
@@ -595,20 +640,107 @@ function drawLook() {
       box.append(h('div', { class: 'at-err' }, h('b', {}, navigator.onLine === false ? '인터넷이 끊겨 있어요' : '그림을 불러오지 못했어요'), btn('at-k sys', '다시 불러오기', set)));
     });
     set();
-    box.append(h('span', { class: 'at-gal' }, Array.from({ length: it.n }, (_, k) => h('i', { class: k === it.k ? 'on' : '' })), it.gal[2]));
+    if (gs.length > 1) box.append(h('span', { class: 'at-gal' }, gs.map((x, j) => h('i', { class: j === k ? 'on' : '' })), g[2]));
   }
-  box.append(h('span', { class: 'at-look-no' }, `${num(i + 1)} / ${num(items.length)}`));
-  touchPic(box, img, { key: 'look', next: () => step(1), prev: () => step(-1), tap: () => {} });
-  // 작가 이름판
-  const m = MARK.get(it.tag);
-  const wTxt = Number.isInteger(it.w) ? it.w.toFixed(1) : String(it.w);
-  const board = h('div', { class: 'at-board' },
-    h('div', { class: 'at-info' },
-      btn('at-name', [h('b', {}, it.tag), h('span', { class: 'at-s' }, `작가 ${num(it.ai + 1)}/${num(found.length)} · 가중치 ${wTxt}${m?.c ? ` · ${catName(m.c)}` : ''}`)], () => openOver('artist', { tag: it.tag })),
-      btn('at-k sys', '태그 바꾸기', () => { UI.lookEdit = true; drawLook(); })),
+  box.append(h('span', { class: 'at-look-no' }, `${num(i + 1)} / ${num(found.length)}`));
+  touchPic(box, img, { key: 'look', next: () => goArt(i + 1), prev: () => goArt(i - 1), tap: () => { if (gs.length > 1) { UI.lookK = (k + 1) % gs.length; drawLook(); } } });
+  // 아래 판
+  const m = LMARK.get(a.tag);
+  const wTxt = Number.isInteger(a.w) ? a.w.toFixed(1) : String(a.w);
+  const u = UI.lookUndo?.[UI.lookUndo.length - 1];
+  const info = h('div', { class: 'at-info' },
+    btn('at-name', [h('b', {}, a.tag), h('span', { class: 'at-s' }, `가중치 ${wTxt}${m?.c ? ` · ${lookName(m.c)}` : ''}`)], () => openOver('artist', { tag: a.tag })),
+    u ? btn('at-undo', [icon('undo', 20), h('span', {}, h('b', {}, '되돌리기'), h('span', { class: 'at-s el' }, u.label))], undo, { 'aria-label': `되돌리기: ${u.tag}, ${u.label}` }) : null,
+    btn('at-sq', icon('sliders', 22), () => { UI.lookEdit = true; drawLook(); }, { 'aria-label': '태그 바꾸기' }));
+  const board = UI.lookMake ? lookMakePanel(a.tag, pick) : h('div', { class: 'at-board' },
+    info,
+    lookPad(pick, m?.c),
+    h('div', { class: 'at-row' },
+      btn('at-k', '새 탭', () => { UI.lookMake = true; UI.makeText = ''; drawLook(); }),
+      LFIXED.map(([id, label]) => btn(`at-k sys${m?.c === id ? ' on' : ''}`, label, () => pick(id))),
+      btn('at-k sys', '넘김', () => goArt(i + 1))),
     miss.length ? h('span', { class: 'at-s el at-look-miss' }, `도감에 없음 ${num(miss.length)}개: ${miss.join(', ')}`) : null);
-  lookEl.append(box, board);
-  if (!globalThis.__mock) for (const nx of items.slice(i + 1, i + 6)) if (nx.gal) { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.src = srcOf(nx.tag, nx.gal[0]); }
+  if (!globalThis.__mock) for (const nx of found.slice(i + 1, i + 4)) { const ng = galsOf(nx.tag)[0]; if (ng) { const im = new Image(); im.referrerPolicy = 'no-referrer'; im.src = srcOf(nx.tag, ng[0]); } }
+  return [box, board];
+}
+// 보기 전용 탭 줄 (분류 탭의 내 탭 줄과 같은 모양). 꾹 누르면 이름 바꾸기·지우기.
+function lookPad(onPick, cur, counts = null) {
+  if (!LCATS.length) return null;
+  const open = Boolean(A.catOpen);
+  const keys = LCATS.map((c) => hold(btn(`at-k${cur === c.id ? ' on' : ''}`, [h('span', {}, c.name), counts ? h('small', {}, num(counts[c.id])) : null], () => onPick(c.id)), () => openOver('lookcat', { id: c.id })));
+  const list = h('div', { class: 'at-cl' }, keys);
+  const pad = h('div', { class: `at-cats${open ? ' open' : ''}` }, list,
+    LCATS.length > 2 ? btn('at-fb', [icon(open ? 'down' : 'up', 18), h('small', {}, open ? '접기' : `${LCATS.length}개`)], () => { A.catOpen = !open; save(); pad.replaceWith(lookPad(onPick, cur, counts)); }, { 'aria-label': open ? '보기 탭 접기' : '보기 탭 모두 펼치기', 'aria-expanded': open }) : null);
+  return pad;
+}
+function lookMakePanel(label, done) {
+  const list = h('div', { class: 'at-mk-list' });
+  const input = h('input', { type: 'text', class: 'at-in', placeholder: '보기 탭 이름', maxlength: 24, value: UI.makeText, enterkeyhint: 'done', 'aria-label': '새 보기 탭 이름' });
+  const goB = btn('at-k go', '만들고 넣기', () => { const id = makeLookCat(input.value); if (id) done(id); else input.focus(); });
+  const draw = () => {
+    UI.makeText = input.value;
+    const q = input.value.trim();
+    list.replaceChildren(...LCATS.filter((c) => !q || c.name.includes(q)).slice(0, 12).map((c) => btn('at-chip', c.name, () => done(c.id), { onpointerdown: (e) => e.preventDefault() })));
+    goB.textContent = LCATS.some((c) => c.name === q) ? '이 탭에 넣기' : '만들고 넣기';
+    goB.disabled = !q;
+  };
+  input.addEventListener('input', draw);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) goB.click(); });
+  draw();
+  setTimeout(() => input.focus(), 30);
+  return h('div', { class: 'at-board' },
+    h('div', { class: 'at-info' }, h('span', { class: 'at-name' }, h('b', {}, label)), btn('at-sq', icon('x'), () => { UI.lookMake = false; drawLook(); }, { 'aria-label': '닫기' })),
+    list, h('div', { class: 'at-mk' }, input, goB));
+}
+// 보기 모음: 보기 탭마다 분류한 작가. 골라서 기존 분류 탭에 추가하거나 보기 분류에서 뺀다.
+function lookCol() {
+  const n = lookCounts();
+  if (!LFIXED.some(([x]) => x === A.look.col) && !LCATS.some((x) => x.id === A.look.col)) A.look.col = 'lack';
+  const c = A.look.col, tags = lookTags(c), sel = UI.lookSel;
+  const keepTop = (fn) => { const at = lookEl.querySelector('.at-grid')?.scrollTop || 0; fn(); drawLook(); const gr = lookEl.querySelector('.at-grid'); if (gr) gr.scrollTop = at; };
+  const grid = tags.length ? h('div', { class: 'at-grid' }, tags.slice(0, UI.limit).map((tag) => {
+    const on = sel?.has(tag);
+    const b = btn(`at-cell${on ? ' on' : ''}`, [artImg(tag), h('span', { class: 'at-cap' }, tag), MARK.get(tag)?.c ? h('span', { class: 'at-s el' }, `분류: ${catName(MARK.get(tag).c)}`) : null], () => {
+      if (!sel) { openOver('artist', { tag, list: tags }); return; }
+      keepTop(() => { if (sel.has(tag)) sel.delete(tag); else sel.add(tag); });
+    });
+    return hold(b, () => keepTop(() => { UI.lookSel = UI.lookSel || new Set(); UI.lookSel.add(tag); }));
+  })) : h('div', { class: 'at-msg' }, h('b', {}, `보기 ${lookName(c)}에 작가가 없어요`), h('span', { class: 'at-s' }, '넘겨 보기에서 분류하면 여기에 모여요.'));
+  if (tags.length) moreOnScroll(grid, tags.length);
+  // 기존 분류에 추가: 기존 분류의 내 탭·열외·비호 중 하나를 누른다
+  const addTo = (to) => {
+    const list = [...(sel || [])];
+    if (!list.length) return;
+    for (const tag of list) { pushUndo(tag, catName(to)); putMark(tag, { c: to, s: null }); }
+    UI.lookSel = null; UI.lookAdd = false;
+    C.toast(`${num(list.length)}명을 기존 분류 ${catName(to)}에 추가했어요`, 'ok');
+    drawLook();
+  };
+  const bottom = UI.lookAdd && sel
+    ? h('div', { class: 'at-board' },
+      h('div', { class: 'at-info' }, h('span', { class: 'at-name' }, h('b', { class: 'k' }, `${num(sel.size)}명`), h('span', { class: 'at-s' }, '기존 분류의 어느 탭에 추가할까요?')), btn('at-sq', icon('x'), () => { UI.lookAdd = false; drawLook(); }, { 'aria-label': '닫기' })),
+      catPad(addTo, {}),
+      h('div', { class: 'at-row two' }, FIXED.map(([id, label]) => btn('at-k sys', label, () => addTo(id)))),
+      CATS.length ? null : h('span', { class: 'at-s' }, '기존 분류에 내 탭이 없어요. 분류 탭에서 새 탭을 만들면 여기에 나와요.'))
+    : h('div', { class: 'at-board' },
+      h('div', { class: 'at-info' }, sel
+        ? [h('span', { class: 'at-name' }, h('b', { class: 'k' }, `${num(sel.size)}명 골랐어요`), h('span', { class: 'at-s' }, `${lookName(c)} ${num(tags.length)}명 중`)),
+          btn('at-k sm', tags.length && sel.size === tags.length ? '모두 풀기' : '모두 고르기', () => keepTop(() => { UI.lookSel = sel.size === tags.length ? new Set() : new Set(tags); })),
+          btn('at-k sys sm', '기존 분류에 추가', () => { UI.lookAdd = true; drawLook(); }, { disabled: !sel.size }),
+          btn('at-k sm', '빼기', () => { for (const t of sel) LMARK.delete(t); saveLookMarks(); C.toast(`${num(sel.size)}명을 보기 ${lookName(c)}에서 뺐어요`); UI.lookSel = null; drawLook(); }, { disabled: !sel.size }),
+          btn('at-sq', icon('x'), () => { UI.lookSel = null; drawLook(); }, { 'aria-label': '고르기 끝' })]
+        : [h('span', { class: 'at-name' }, h('b', { class: 'k' }, `보기 ${lookName(c)}`), h('span', { class: 'at-s' }, `${num(tags.length)}명`)),
+          tags.length ? btn('at-k sm', '고르기', () => { UI.lookSel = new Set(); drawLook(); }) : null]),
+      lookPad((id) => { A.look.col = id; UI.lookSel = null; UI.limit = 60; save(); drawLook(); }, c, n),
+      h('div', { class: 'at-row two' }, LFIXED.map(([id, label]) => btn(`at-k sys${c === id ? ' on' : ''}`, [h('span', {}, label), h('small', {}, num(n[id]))], () => { A.look.col = id; UI.lookSel = null; UI.limit = 60; save(); drawLook(); }))));
+  return [grid, bottom];
+}
+// 보기 탭 이름 바꾸기·지우기
+function overLookCat(o) {
+  const c = LCATS.find((x) => x.id === o.id);
+  return nameSheet(`보기 탭 · ${c.name}`, c.name, (t) => { if (!LCATS.some((x) => x !== c && x.name === t)) { c.name = t.slice(0, 24); saveLookCats(); } else C.toast('같은 이름의 보기 탭이 있어요'); },
+    h('p', { class: 'at-d' }, `작가 ${num(lookTags(c.id).length)}명. 지워도 기존 분류에는 영향이 없어요.`),
+    C.confirmBtn('보기 탭 지우기', '한 번 더 누르기', () => { LCATS.splice(LCATS.indexOf(c), 1); for (const [t, m] of [...LMARK]) if (m?.c === c.id) LMARK.delete(t); saveLookCats(); saveLookMarks(); if (A.look.col === c.id) A.look.col = 'lack'; save(); closeOver(); }, 'at-k ghost tall'));
 }
 
 // ================================================================ 모음
@@ -1614,7 +1746,7 @@ function renderOver() {
   document.body.classList.toggle('viewer-open', Boolean(UI.over));
   if (!UI.over) return;
   const o = UI.over;
-  const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix, lab: overLab, rank: overRank, shufset: overShufSet }[o.kind](o);
+  const body = { jump: overJump, cat: overCat, catstar: overCatStar, folder: overFolder, artist: overArtist, note: overNote, common: overCommon, shot: overShot, mixname: overMix, lab: overLab, rank: overRank, shufset: overShufSet, lookcat: overLookCat }[o.kind](o);
   root.append(body);
   if (o.kind === 'rank' || o.kind === 'lab') root.scrollTop = 0;
 }
@@ -1863,6 +1995,12 @@ export function atlasBack() {
   if (UI.over) { closeOver(); return true; }
   if (A.view === 'shuf' && A.shuf.pane === 'rank' && UI.rankDir !== null) { UI.rankDir = null; drawShuf(); return true; }
   if (A.view === 'shuf' && UI.dir) { UI.dir = null; drawShuf(); return true; }
+  if (A.view === 'look') {
+    if (UI.lookAdd) { UI.lookAdd = false; drawLook(); return true; }
+    if (UI.lookMake) { UI.lookMake = false; drawLook(); return true; }
+    if (UI.lookSel) { UI.lookSel = null; drawLook(); return true; }
+    if (UI.lookEdit && A.look.text) { UI.lookEdit = false; drawLook(); return true; }
+  }
   if (UI.make) { UI.make = false; C.renderView(); return true; }
   if (UI.sel) { UI.sel = null; C.renderView(); return true; }
   if (UI.open) { UI.open = null; C.renderView(); return true; }

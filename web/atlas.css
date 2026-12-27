@@ -267,3 +267,6 @@ html.cover .at-ov-pic.at-stage { aspect-ratio: auto !important; max-height: none
 .at-look-miss { padding: 0 8px 4px; }
 html.cover .at-look-in { flex: none; min-height: calc(var(--vvh, 100dvh) - 48px); }
 .at-look .at-name b { font-size: 22px; line-height: 28px; }
+.at-sh-seg.two { grid-template-columns: 1fr 1fr; }
+.at-look > .at-sh-seg { padding-top: 6px; padding-bottom: 6px; } .at-look > .at-sh-seg .at-sh-t { min-height: 44px; flex-direction: row; gap: 6px; }
+html.cover .at-look > .at-stage { height: max(200px, calc(var(--vvh, 100dvh) - 48px - 56px - 64px)); }
